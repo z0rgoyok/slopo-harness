@@ -1,6 +1,6 @@
 # Slopo Harness
 
-A Codex skill and a self-contained, versioned harness for preventing unreviewed growth of exact and semantic code duplication.
+An Agent Skill and a self-contained, versioned harness for preventing unreviewed growth of exact and semantic code duplication.
 
 Slopo finds candidates. A reviewer decides whether the similarity represents shared knowledge, intentional duplication, accepted debt, or low-signal boilerplate. The ratchet then blocks every new, changed, or removed cluster until that decision is reviewed explicitly.
 
@@ -16,15 +16,15 @@ A one-off duplication report becomes stale immediately. A useful project-level c
 - a versioned baseline that a normal quality gate cannot rewrite;
 - an explicit review workflow for changing that baseline.
 
-This repository packages that control as a reusable Codex skill and copies the runtime into each target repository. Once installed, the target project's quality gate does not depend on this skill being present on the machine.
+This repository packages that control as a reusable Agent Skill and copies the runtime into each target repository. Once installed, the target project's quality gate does not depend on this skill being present on the machine.
 
 ## Repository contents
 
 ```text
-SKILL.md                              Codex entrypoint
+SKILL.md                              Agent Skill entrypoint
 scripts/install_harness.py            project installer
 assets/harness/ratchet.py             versioned runtime copied into a project
-assets/harness/test_ratchet.py        51 contract tests copied with the runtime
+assets/harness/test_ratchet.py        52 contract tests copied with the runtime
 references/setup.md                   scope selection and installation
 references/baseline-workflow.md       review and baseline lifecycle
 ```
@@ -38,22 +38,32 @@ references/baseline-workflow.md       review and baseline lifecycle
 
 The installer is deliberately offline with respect to dependencies: it does not clone Slopo, start Ollama, or pull a model.
 
-## Install the Codex skill
+## Install the Agent Skill
 
-Clone the repository into a discoverable Codex skills directory:
+The prompts below work with [Codex](https://developers.openai.com/codex/skills/), [Claude Code](https://code.claude.com/docs/en/skills), [Cursor](https://cursor.com/docs/skills), [Gemini CLI](https://geminicli.com/docs/cli/using-agent-skills/), and [GitHub Copilot](https://docs.github.com/en/copilot/concepts/agents/about-agent-skills).
 
-```shell
-git clone https://github.com/z0rgoyok/slopo-harness.git ~/.codex/skills/slopo-harness
+### Personal installation
+
+Paste this prompt into the agent to make the skill available in every project:
+
+```text
+Install the Agent Skill from https://github.com/z0rgoyok/slopo-harness for my user account. Use this agent's standard personal skills directory and install the complete repository, including SKILL.md, scripts, assets, references, and agent metadata. Do not modify the current project. Review the skill before enabling it, verify that the agent discovers slopo-harness, and tell me whether I need to reload or restart the agent.
 ```
 
-Then invoke it as `$slopo-harness`, or ask Codex to install or restore a persistent Slopo duplication ratchet in a project.
+### Project installation
+
+Paste this prompt into the agent to share the skill through the current repository:
+
+```text
+Install the Agent Skill from https://github.com/z0rgoyok/slopo-harness in this repository. Use this agent's standard project-scoped skills directory and preserve the complete skill, including SKILL.md, scripts, assets, references, and agent metadata. Do not modify unrelated files. Review the skill before enabling it, verify that the agent discovers slopo-harness, and show me every file added to the repository.
+```
 
 ## Install the harness into a project
 
 Choose one cohesive production source root and create one profile for it:
 
 ```shell
-python3 ~/.codex/skills/slopo-harness/scripts/install_harness.py \
+python3 <skill-root>/scripts/install_harness.py \
   --project-root /absolute/path/to/project \
   --profile backend-python \
   --source services/backend/src \
