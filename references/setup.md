@@ -69,6 +69,8 @@ tools/
 
 `--replace` updates the runtime, wrapper, profiles, and toolchain. It preserves an existing `<profile>.accepted.json`; after the profile changes, that baseline becomes stale and must be rebuilt explicitly.
 
+Schema version 2 replaces the language-specific `reason_ru` field with `reason`. When upgrading a version 1 baseline, review the migration, rename each existing field without changing its rationale, and set `schema_version` to `2` before running the new gate.
+
 ## First verification
 
 From the project root:

@@ -38,7 +38,7 @@ def _run(arguments: list[str], *, cwd: Path | None = None) -> str:
         )
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         details = getattr(error, "stderr", "") or getattr(error, "stdout", "")
-        raise InstallError(f"Команда завершилась ошибкой: {arguments[0]}: {str(details).strip()[-1000:]}") from error
+        raise InstallError(f"Command failed: {arguments[0]}: {str(details).strip()[-1000:]}") from error
     return result.stdout.strip()
 
 
@@ -48,9 +48,9 @@ def _relative_repository_path(repository: Path, raw: str, label: str, *, directo
     try:
         relative = absolute.relative_to(repository)
     except ValueError as error:
-        raise InstallError(f"{label} должен находиться внутри целевого репозитория") from error
+        raise InstallError(f"{label} must be located within the target repository") from error
     if directory and not absolute.is_dir():
-        raise InstallError(f"{label} отсутствует: {absolute}")
+        raise InstallError(f"{label} does not exist: {absolute}")
     return relative.as_posix() or "."
 
 
@@ -73,7 +73,7 @@ def _profile_yaml(
 ) -> bytes:
     report_suffix = "-report-loose" if loose else "-report"
     lines = [
-        f"# Профиль {profile} фиксирует одну связную область production-кода и запускается из корня репозитория.",
+        f"# Profile {profile} defines one cohesive production-code scope and runs from the repository root.",
         f"source_dir: {_quoted(source)}",
         "",
         "source_dir_exclude:",
@@ -115,10 +115,10 @@ def _ollama_digest(url: str, installed_model: str) -> str:
         with urllib.request.urlopen(request, timeout=3) as response:
             payload = json.load(response)
     except (OSError, urllib.error.URLError, json.JSONDecodeError) as error:
-        raise InstallError(f"Ollama недоступна по адресу {url}: {error}") from error
+        raise InstallError(f"Ollama is unavailable at {url}: {error}") from error
     models = payload.get("models") if isinstance(payload, dict) else None
     if not isinstance(models, list):
-        raise InstallError("Ollama вернула некорректный список моделей")
+        raise InstallError("Ollama returned an invalid model list")
     wanted = _canonical_model(installed_model)
     for item in models:
         if not isinstance(item, dict) or not isinstance(item.get("name"), str):
@@ -127,7 +127,7 @@ def _ollama_digest(url: str, installed_model: str) -> str:
             digest = item["digest"]
             if re.fullmatch(r"[0-9a-f]{64}", digest):
                 return digest
-    raise InstallError(f"Закрепляемая модель Ollama не установлена: {installed_model}")
+    raise InstallError(f"Pinned Ollama model is not installed: {installed_model}")
 
 
 def _digest(*parts: str) -> str:
@@ -136,7 +136,7 @@ def _digest(*parts: str) -> str:
 
 def _write(path: Path, content: bytes, *, replace: bool) -> None:
     if path.exists() and not replace:
-        raise InstallError(f"Файл уже существует; проверьте его или передайте --replace: {path}")
+        raise InstallError(f"File already exists; review it or pass --replace: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as stream:
         temporary = Path(stream.name)
@@ -196,7 +196,7 @@ esac
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Установить проверяемый Slopo ratchet в Git-репозиторий.")
+    parser = argparse.ArgumentParser(description="Install a verifiable Slopo ratchet into a Git repository.")
     parser.add_argument("--project-root", type=Path, required=True)
     parser.add_argument("--profile", required=True)
     parser.add_argument("--source", required=True)
@@ -221,31 +221,31 @@ def main() -> int:
         repository = args.project_root.expanduser().resolve()
         git_root = Path(_run(["git", "-C", str(repository), "rev-parse", "--show-toplevel"])).resolve()
         if repository != git_root:
-            raise InstallError("--project-root должен указывать на корень Git-репозитория")
+            raise InstallError("--project-root must point to the root of a Git repository")
         if PROFILE_PATTERN.fullmatch(args.profile) is None:
-            raise InstallError("--profile допускает строчные латинские буквы, цифры, дефис и подчёркивание")
+            raise InstallError("--profile allows lowercase ASCII letters, digits, hyphens, and underscores")
         source = _relative_repository_path(repository, args.source, "--source", directory=True)
         extensions = sorted(set(args.extension))
         if any(EXTENSION_PATTERN.fullmatch(extension) is None for extension in extensions):
-            raise InstallError("Каждое --extension должно иметь вид .py или .ts")
+            raise InstallError("Each --extension must look like .py or .ts")
         for pattern in args.exclude:
             pure = PurePosixPath(pattern)
             if pure.is_absolute() or ".." in pure.parts or "\n" in pattern or "\r" in pattern:
-                raise InstallError(f"Некорректное исключение Slopo: {pattern}")
+                raise InstallError(f"Invalid Slopo exclusion pattern: {pattern}")
         slopo_source = args.slopo_source or (Path(os.environ["SLOPO_SOURCE"]) if os.environ.get("SLOPO_SOURCE") else None)
         if slopo_source is None:
-            raise InstallError("Передайте --slopo-source или SLOPO_SOURCE с закреплённым checkout Slopo")
+            raise InstallError("Pass --slopo-source or set SLOPO_SOURCE to a pinned Slopo checkout")
         slopo_source = slopo_source.expanduser().resolve()
         if not slopo_source.is_dir():
-            raise InstallError(f"Checkout Slopo отсутствует: {slopo_source}")
+            raise InstallError(f"Slopo checkout does not exist: {slopo_source}")
         slopo_revision = _run(["git", "-C", str(slopo_source), "rev-parse", "HEAD"])
         slopo_origin = _run(["git", "-C", str(slopo_source), "remote", "get-url", "origin"])
         if _run(["git", "-C", str(slopo_source), "status", "--porcelain"]):
-            raise InstallError("Checkout Slopo содержит незакоммиченные изменения")
+            raise InstallError("Slopo checkout contains uncommitted changes")
         version_output = _run(["uv", "run", "--offline", "--locked", "--project", str(slopo_source), "slopo", "--version"])
         match = re.fullmatch(r"Slopo (\S+)", version_output.splitlines()[0])
         if match is None:
-            raise InstallError(f"Не удалось определить версию Slopo: {version_output}")
+            raise InstallError(f"Could not determine the Slopo version: {version_output}")
         installed_model = _canonical_model(args.model)
         model_digest = _ollama_digest(args.ollama_url, installed_model)
         main = _profile_yaml(
@@ -274,7 +274,7 @@ def main() -> int:
         )
         relative_slopo = os.path.relpath(slopo_source, repository).replace(os.sep, "/")
         toolchain: dict[str, Any] = {
-            "schema_version": 1,
+            "schema_version": 2,
             "slopo": {
                 "version": match.group(1),
                 "git_revision": slopo_revision,
@@ -303,7 +303,7 @@ def main() -> int:
         canonical = json.dumps(toolchain, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         profile_fingerprint = _digest("slopo-ratchet-profile-v1", canonical)
         registry = {
-            "schema_version": 1,
+            "schema_version": 2,
             "profile_fingerprint": profile_fingerprint,
             "accepted_clusters": [],
         }

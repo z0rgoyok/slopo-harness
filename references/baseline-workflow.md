@@ -28,7 +28,7 @@ Read this after the first snapshot, whenever the gate is blocked, and before upd
    - `low-signal` — the match is boilerplate, a short wrapper, cleanup, mapper, or lifecycle hook without independent knowledge;
    - `accepted-existing-debt` — confirmed shared knowledge remains duplicated temporarily by the user's explicit decision.
 
-   Fill `reason_ru` with a substantive Russian-language rationale and set `owner`. One review candidate combines the same member composition from main and loose reports, so the decision is made once.
+   Fill `reason` with a substantive rationale in the language used for human-facing engineering documentation in the target repository, or the operator's language when the repository has no established language. Set `owner`. One review candidate combines the same member composition from main and loose reports, so the decision is made once.
 
 5. Refactor a confirmed architectural or local candidate under the owner of the shared rule, then repeat snapshot and proposal. The loop is finite: after each iteration, the current `review_candidates` count decreases or every remaining candidate receives a decision.
 

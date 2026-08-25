@@ -247,19 +247,19 @@ class SemanticDuplicationRatchetContractTest(unittest.TestCase):
             accepted=False,
         )
         registry = {
-            "schema_version": 1,
+            "schema_version": 2,
             "profile_fingerprint": profile,
             "accepted_clusters": [
                 {
                     **accepted_cluster,
                     "classification": "intentional-similarity",
-                    "reason_ru": "Три правила остаются раздельными из-за разных предметных владельцев изменений.",
+                    "reason": "The three rules remain separate because different domain owners change them.",
                     "owner": "core/example",
                 }
             ],
         }
         manifest = {
-            "schema_version": 1,
+            "schema_version": 2,
             "profile_fingerprint": profile,
             "clusters": [
                 {
@@ -372,7 +372,7 @@ class SemanticDuplicationRatchetContractTest(unittest.TestCase):
     def test_registry_requires_review_classification_reason_and_owner(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             registry = json.loads((FIXTURE_DIR / "accepted.json").read_text(encoding="utf-8"))
-            registry["accepted_clusters"][0]["reason_ru"] = "duplicate"
+            registry["accepted_clusters"][0]["reason"] = "duplicate"
             registry["accepted_clusters"][0]["owner"] = ""
             registry_path = Path(temporary_directory) / "accepted.json"
             registry_path.write_text(json.dumps(registry), encoding="utf-8")
@@ -387,6 +387,25 @@ class SemanticDuplicationRatchetContractTest(unittest.TestCase):
 
             self.assertEqual(result.returncode, 2)
             self.assertEqual(json.loads(result.stdout)["findings"][0]["code"], "contract_error")
+
+    def test_registry_accepts_review_reason_in_repository_language(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            registry = json.loads((FIXTURE_DIR / "accepted.json").read_text(encoding="utf-8"))
+            registry["accepted_clusters"][0]["reason"] = (
+                "La similitud es intencional porque las funciones sirven contratos externos distintos."
+            )
+            registry_path = Path(temporary_directory) / "accepted.json"
+            registry_path.write_text(json.dumps(registry), encoding="utf-8")
+
+            result = self.run_ratchet(
+                "check",
+                "--manifest",
+                str(FIXTURE_DIR / "current.json"),
+                "--registry",
+                str(registry_path),
+            )
+
+            self.assertEqual(result.returncode, 0, result.stdout)
 
     def test_registry_rejects_different_classifications_for_same_members_across_profiles(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -520,9 +539,7 @@ class SemanticDuplicationRatchetContractTest(unittest.TestCase):
             exact_candidate.update(
                 {
                     "classification": "accepted-existing-debt",
-                    "reason_ru": (
-                        "Новая точная копия проверена и временно принята в существующий долг владельца серверной части."
-                    ),
+                    "reason": "The new exact copy was reviewed and temporarily accepted as existing backend debt.",
                     "owner": "backend",
                 }
             )
@@ -532,7 +549,7 @@ class SemanticDuplicationRatchetContractTest(unittest.TestCase):
             semantic_candidate.update(
                 {
                     "classification": "intentional-similarity",
-                    "reason_ru": "Функции обслуживают разные внешние контракты и повторно подтверждены человеком.",
+                    "reason": "The functions serve different external contracts and were reconfirmed by a reviewer.",
                     "owner": "backend",
                 }
             )
@@ -1013,7 +1030,7 @@ class SemanticDuplicationRatchetContractTest(unittest.TestCase):
             by_kind = {candidate["kind"]: candidate for candidate in proposal["review_candidates"]}
             self.assertEqual(by_kind["semantic"]["classification"], "intentional-similarity")
             self.assertEqual(by_kind["exact"]["classification"], "unclassified")
-            self.assertEqual(by_kind["exact"]["reason_ru"], "")
+            self.assertEqual(by_kind["exact"]["reason"], "")
             self.assertEqual(by_kind["exact"]["owner"], "")
             self.assertEqual(len(by_kind["exact"]["lineages"][0]["added_members"]), 1)
             self.assertTrue(all("classification" not in cluster for cluster in proposal["accepted_clusters"]))
@@ -1091,9 +1108,7 @@ class SemanticDuplicationRatchetContractTest(unittest.TestCase):
             candidate.update(
                 {
                     "classification": "intentional-similarity",
-                    "reason_ru": (
-                        "Одинаковый состав профилей проверен один раз и остаётся у разных предметных владельцев."
-                    ),
+                    "reason": "The shared profile membership was reviewed once and remains with different domain owners.",
                     "owner": "core/example",
                 }
             )
@@ -1121,9 +1136,9 @@ class SemanticDuplicationRatchetContractTest(unittest.TestCase):
             manifest_path = local_root / "current.json"
             manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
             registry = self._registry_with_matching_loose_cluster()
-            main_reason = registry["accepted_clusters"][0]["reason_ru"]
-            registry["accepted_clusters"][-1]["reason_ru"] = (
-                "Мягкий профиль подтверждает тот же состав, но исторически сохранил другую причину решения."
+            main_reason = registry["accepted_clusters"][0]["reason"]
+            registry["accepted_clusters"][-1]["reason"] = (
+                "The loose profile confirms the same membership but retains a different historical rationale."
             )
             registry_path = repository / ".slopo" / "accepted.json"
             registry_path.write_text(json.dumps(registry), encoding="utf-8")
@@ -1148,7 +1163,7 @@ class SemanticDuplicationRatchetContractTest(unittest.TestCase):
             )
             self.assertEqual(semantic_candidate["classification"], "intentional-similarity")
             self.assertEqual(semantic_candidate["owner"], "backend")
-            self.assertEqual(semantic_candidate["reason_ru"], main_reason)
+            self.assertEqual(semantic_candidate["reason"], main_reason)
 
     def test_proposal_does_not_preserve_divergent_cross_tier_decision_or_owner(self) -> None:
         manifest_raw = json.loads((FIXTURE_DIR / "current.json").read_text(encoding="utf-8"))
@@ -1179,7 +1194,7 @@ class SemanticDuplicationRatchetContractTest(unittest.TestCase):
                     candidate for candidate in review_candidates if candidate["kind"] == "semantic"
                 )
                 self.assertEqual(semantic_candidate["classification"], "unclassified")
-                self.assertEqual(semantic_candidate["reason_ru"], "")
+                self.assertEqual(semantic_candidate["reason"], "")
                 self.assertEqual(semantic_candidate["owner"], "")
 
     def test_proposal_exposes_removed_candidate_lineage(self) -> None:
@@ -1337,7 +1352,7 @@ class SemanticDuplicationRatchetContractTest(unittest.TestCase):
             finding = json.loads(result.stdout)["findings"][0]
             self.assertEqual(result.returncode, 2)
             self.assertEqual(finding["code"], "contract_error")
-            self.assertIn("registry отсутствует", finding["message"])
+            self.assertIn("registry does not exist", finding["message"])
 
     def test_gate_rejects_invalid_registry_before_model_access(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -2135,7 +2150,7 @@ else:
             marker.write_text(
                 json.dumps(
                     {
-                        "schema_version": 1,
+                        "schema_version": 2,
                         "profile_fingerprint": "sha256:" + "a" * 64,
                         "slopo_revision": "1" * 40,
                     }
@@ -2331,7 +2346,7 @@ Path(os.environ["RATCHET_SENTINEL"]).write_text("finished", encoding="utf-8")
                 )
             elapsed = time.monotonic() - started
 
-            self.assertIn("превышает лимит", str(overflow.exception))
+            self.assertIn("exceeded the limit", str(overflow.exception))
             self.assertLess(elapsed, 1.0)
             self.assertFalse(sentinel.exists())
 
@@ -2556,7 +2571,7 @@ Path(os.environ["RATCHET_SENTINEL"]).write_text("finished", encoding="utf-8")
             registry.write_text(
                 json.dumps(
                     {
-                        "schema_version": 1,
+                        "schema_version": 2,
                         "profile_fingerprint": "sha256:" + "d" * 64,
                         "accepted_clusters": [],
                     }

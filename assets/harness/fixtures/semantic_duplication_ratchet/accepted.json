@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "profile_fingerprint": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
   "accepted_clusters": [
     {
@@ -23,7 +23,7 @@
         }
       ],
       "classification": "intentional-similarity",
-      "reason_ru": "Функции обслуживают разные внешние контракты, поэтому их сходство принято осознанно.",
+      "reason": "The functions serve different external contracts, so their similarity is intentional.",
       "owner": "backend"
     },
     {
@@ -47,7 +47,7 @@
         }
       ],
       "classification": "accepted-existing-debt",
-      "reason_ru": "Точное совпадение зафиксировано как существующий долг с отдельным владельцем устранения.",
+      "reason": "The exact match is recorded as existing debt with a dedicated remediation owner.",
       "owner": "backend"
     }
   ]

@@ -29,6 +29,7 @@ The harness never accepts similarity automatically and never treats a score as t
 - Keep `<profile>.ignore.txt` empty. Reviewed similarities belong in `<profile>.accepted.json`; otherwise Slopo will hide their future composition.
 - Never update the baseline from `gate`. Only `update` may change it, after the proposal is fully classified and source identity is revalidated.
 - Do not create a shared helper merely because strings match. Extract one piece of knowledge only when it has a compatible owner and reason to change.
+- Write each review `reason` in the language used for human-facing engineering documentation in the target repository. If the repository has no established language, use the operator's language.
 - Treat a source root, model, dimensions, AST threshold, or Slopo revision change as a new measurement system that requires a complete new baseline.
 
 ## Delivered files

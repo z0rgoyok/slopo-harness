@@ -29,7 +29,7 @@ from typing import Any, cast
 
 import yaml
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MAX_FINDINGS = 50
 MAX_OUTPUT_BYTES = 256 * 1024
 MAX_ARTIFACT_BYTES = 4 * 1024 * 1024
@@ -43,7 +43,6 @@ PROCESS_TERMINATION_GRACE_SECONDS = 0.25
 INDEX_MTIME_SENTINEL = -1.0
 SHA256_PATTERN = re.compile(r"(?:sha256:)?[0-9a-f]{64}")
 GIT_REVISION_PATTERN = re.compile(r"[0-9a-f]{40}")
-RUSSIAN_TEXT_PATTERN = re.compile(r"[А-Яа-яЁё]")
 PROFILE_NAME_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]*")
 INDEX_SUMMARY_PATTERN = re.compile(
     r"Indexed (?P<units>[0-9]+) code units from (?P<files>[0-9]+) files "
@@ -128,7 +127,7 @@ def _command_profile(args: argparse.Namespace) -> str:
             candidates.add(profile)
     if len(candidates) > 1:
         raise ContractError(
-            "Имена артефактов относятся к разным профилям Slopo",
+            "Artifact names refer to different Slopo profiles",
             code="profile_path_mismatch",
         )
     return next(iter(candidates), "semantic-duplication")
@@ -143,11 +142,11 @@ def _load_json(path: Path, label: str) -> dict[str, Any]:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as error:
-        raise ContractError(f"{label} отсутствует: {path}") from error
+        raise ContractError(f"{label} does not exist: {path}") from error
     except (OSError, json.JSONDecodeError) as error:
-        raise ContractError(f"{label} не читается как JSON: {path}: {error}") from error
+        raise ContractError(f"{label} is not readable as JSON: {path}: {error}") from error
     if not isinstance(value, dict):
-        raise ContractError(f"{label} должен быть JSON-объектом: {path}")
+        raise ContractError(f"{label} must be a JSON object: {path}")
     return value
 
 
@@ -155,40 +154,40 @@ def _sha256_file(path: Path, label: str) -> str:
     try:
         return hashlib.sha256(path.read_bytes()).hexdigest()
     except FileNotFoundError as error:
-        raise ContractError(f"{label} отсутствует: {path}", code="profile_config_missing") from error
+        raise ContractError(f"{label} does not exist: {path}", code="profile_config_missing") from error
     except OSError as error:
-        raise ContractError(f"{label} не читается: {path}: {error}", code="profile_config_unreadable") from error
+        raise ContractError(f"{label} is not readable: {path}: {error}", code="profile_config_unreadable") from error
 
 
 def _require_sha256(value: Any, label: str, *, prefixed: bool) -> str:
     if not isinstance(value, str) or SHA256_PATTERN.fullmatch(value) is None:
-        raise ContractError(f"{label} должен содержать SHA-256")
+        raise ContractError(f"{label} must contain a SHA-256 value")
     if prefixed and not value.startswith("sha256:"):
-        raise ContractError(f"{label} должен начинаться с sha256:")
+        raise ContractError(f"{label} must start with sha256:")
     if not prefixed and value.startswith("sha256:"):
-        raise ContractError(f"{label} должен содержать только шестнадцатеричную контрольную сумму")
+        raise ContractError(f"{label} must contain only a hexadecimal checksum")
     return value
 
 
 def _require_git_revision(value: Any, label: str) -> str:
     if not isinstance(value, str) or GIT_REVISION_PATTERN.fullmatch(value) is None:
-        raise ContractError(f"{label} должен содержать полный 40-символьный идентификатор коммита Git")
+        raise ContractError(f"{label} must contain a full 40-character Git commit ID")
     return value
 
 
 def _require_string(value: Any, label: str, *, max_length: int = 500) -> str:
     if not isinstance(value, str) or not value.strip():
-        raise ContractError(f"{label} должен быть непустой строкой")
+        raise ContractError(f"{label} must be a non-empty string")
     if value != value.strip() or "\n" in value or "\r" in value:
-        raise ContractError(f"{label} должен быть однострочной строкой без внешних пробелов")
+        raise ContractError(f"{label} must be a single-line string without surrounding whitespace")
     if len(value) > max_length:
-        raise ContractError(f"{label} длиннее допустимых {max_length} символов")
+        raise ContractError(f"{label} exceeds the maximum length of {max_length} characters")
     return value
 
 
 def _require_positive_int(value: Any, label: str, *, maximum: int = 3600) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value < 1 or value > maximum:
-        raise ContractError(f"{label} должен быть целым числом от 1 до {maximum}")
+        raise ContractError(f"{label} must be an integer from 1 to {maximum}")
     return value
 
 
@@ -196,7 +195,7 @@ def _require_path(value: Any, label: str) -> str:
     path = _require_string(value, label)
     pure_path = PurePosixPath(path)
     if pure_path.is_absolute() or ".." in pure_path.parts or "\\" in path:
-        raise ContractError(f"{label} должен быть относительным POSIX-путём внутри области анализа")
+        raise ContractError(f"{label} must be a relative POSIX path within the analysis scope")
     return path
 
 
@@ -204,28 +203,28 @@ def _validated_review_metadata(raw: dict[str, Any], label: str) -> dict[str, str
     raw_classification = raw.get("classification")
     if raw_classification not in ACCEPTED_CLASSIFICATIONS:
         allowed = ", ".join(sorted(ACCEPTED_CLASSIFICATIONS))
-        raise ContractError(f"{label}.classification не классифицирован; допустимо: {allowed}")
+        raise ContractError(f"{label}.classification is unclassified; allowed values: {allowed}")
     classification = cast(str, raw_classification)
-    reason = _require_string(raw.get("reason_ru"), f"{label}.reason_ru")
-    if len(reason) < 20 or RUSSIAN_TEXT_PATTERN.search(reason) is None:
-        raise ContractError(f"{label}.reason_ru должен содержать содержательную причину на русском языке")
+    reason = _require_string(raw.get("reason"), f"{label}.reason")
+    if len(reason) < 20 or not any(character.isalpha() for character in reason):
+        raise ContractError(f"{label}.reason must contain a substantive human-readable rationale")
     owner = _require_string(raw.get("owner"), f"{label}.owner", max_length=120)
     return {
         "classification": classification,
-        "reason_ru": reason,
+        "reason": reason,
         "owner": owner,
     }
 
 
 def _normalize_member(raw: Any, label: str, *, require_fingerprint: bool) -> dict[str, Any]:
     if not isinstance(raw, dict):
-        raise ContractError(f"{label} должен быть JSON-объектом")
+        raise ContractError(f"{label} must be a JSON object")
     path = _require_path(raw.get("path"), f"{label}.path")
     symbol = _require_string(raw.get("symbol"), f"{label}.symbol", max_length=200)
     body_hash = _require_sha256(raw.get("body_hash"), f"{label}.body_hash", prefixed=False)
     ordinal = raw.get("ordinal")
     if not isinstance(ordinal, int) or isinstance(ordinal, bool) or ordinal < 1:
-        raise ContractError(f"{label}.ordinal должен быть положительным целым числом")
+        raise ContractError(f"{label}.ordinal must be a positive integer")
     fingerprint = _digest(
         "slopo-ratchet-occurrence-v1",
         path,
@@ -240,7 +239,7 @@ def _normalize_member(raw: Any, label: str, *, require_fingerprint: bool) -> dic
             prefixed=True,
         )
         if stored_fingerprint != fingerprint:
-            raise ContractError(f"{label}.fingerprint не соответствует участнику")
+            raise ContractError(f"{label}.fingerprint does not match the member")
     return {
         "fingerprint": fingerprint,
         "path": path,
@@ -257,30 +256,30 @@ def _normalize_cluster(
     accepted: bool,
 ) -> dict[str, Any]:
     if not isinstance(raw, dict):
-        raise ContractError(f"{label} должен быть JSON-объектом")
+        raise ContractError(f"{label} must be a JSON object")
     kind = _require_string(raw.get("kind"), f"{label}.kind")
     tier = _require_string(raw.get("tier"), f"{label}.tier")
     if kind not in {"exact", "semantic"}:
-        raise ContractError(f"{label}.kind должен быть exact или semantic")
+        raise ContractError(f"{label}.kind must be exact or semantic")
     if kind == "exact" and tier != "exact":
-        raise ContractError(f"{label}.tier для exact-кластера должен быть exact")
+        raise ContractError(f"{label}.tier must be exact for an exact cluster")
     if kind == "semantic" and tier not in {"main", "loose"}:
-        raise ContractError(f"{label}.tier для semantic-кластера должен быть main или loose")
+        raise ContractError(f"{label}.tier must be main or loose for a semantic cluster")
     raw_members = raw.get("members")
     if not isinstance(raw_members, list) or len(raw_members) < 2:
-        raise ContractError(f"{label}.members должен содержать минимум два участника")
+        raise ContractError(f"{label}.members must contain at least two members")
     members = [
         _normalize_member(member, f"{label}.members[{index}]", require_fingerprint=accepted)
         for index, member in enumerate(raw_members)
     ]
     member_fingerprints = [member["fingerprint"] for member in members]
     if len(member_fingerprints) != len(set(member_fingerprints)):
-        raise ContractError(f"{label}.members содержит повторный отпечаток вхождения")
+        raise ContractError(f"{label}.members contains a duplicate occurrence fingerprint")
     body_hashes = sorted({member["body_hash"] for member in members})
     if kind == "exact" and len(body_hashes) != 1:
-        raise ContractError(f"{label} exact-кластера должен содержать один body_hash")
+        raise ContractError(f"{label} must contain one body_hash for an exact cluster")
     if kind == "semantic" and len(body_hashes) < 2:
-        raise ContractError(f"{label} semantic-кластера должен содержать разные body_hash")
+        raise ContractError(f"{label} must contain distinct body_hash values for a semantic cluster")
     fingerprint = _digest("slopo-ratchet-cluster-v1", kind, tier, *body_hashes)
     if accepted:
         stored_fingerprint = _require_sha256(
@@ -289,7 +288,7 @@ def _normalize_cluster(
             prefixed=True,
         )
         if stored_fingerprint != fingerprint:
-            raise ContractError(f"{label}.fingerprint не соответствует составу кластера")
+            raise ContractError(f"{label}.fingerprint does not match the cluster composition")
         _validated_review_metadata(raw, label)
     return {
         "kind": kind,
@@ -317,20 +316,20 @@ def _validate_cross_profile_review_consistency(
         previous = reviewed_by_members.get(member_key)
         if previous is not None and previous[0] != classification:
             raise ContractError(
-                f"{label}.accepted_clusters[{index}].classification расходится с "
-                f"классификацией того же состава участников в профиле {previous[2]}"
+                f"{label}.accepted_clusters[{index}].classification differs from the classification "
+                f"of the same member composition in the {previous[2]} profile"
             )
         if previous is not None and previous[1] != owner:
             raise ContractError(
-                f"{label}.accepted_clusters[{index}].owner расходится с владельцем "
-                f"того же состава участников в профиле {previous[2]}"
+                f"{label}.accepted_clusters[{index}].owner differs from the owner "
+                f"of the same member composition in the {previous[2]} profile"
             )
         reviewed_by_members[member_key] = (classification, owner, cluster["tier"])
 
 
 def _normalize_document(raw: dict[str, Any], *, accepted: bool, label: str) -> dict[str, Any]:
     if raw.get("schema_version") != SCHEMA_VERSION:
-        raise ContractError(f"{label}.schema_version должен быть равен {SCHEMA_VERSION}")
+        raise ContractError(f"{label}.schema_version must equal {SCHEMA_VERSION}")
     profile_fingerprint = _require_sha256(
         raw.get("profile_fingerprint"),
         f"{label}.profile_fingerprint",
@@ -339,14 +338,14 @@ def _normalize_document(raw: dict[str, Any], *, accepted: bool, label: str) -> d
     collection_key = "accepted_clusters" if accepted else "clusters"
     raw_clusters = raw.get(collection_key)
     if not isinstance(raw_clusters, list):
-        raise ContractError(f"{label}.{collection_key} должен быть массивом")
+        raise ContractError(f"{label}.{collection_key} must be an array")
     clusters = [
         _normalize_cluster(cluster, f"{label}.{collection_key}[{index}]", accepted=accepted)
         for index, cluster in enumerate(raw_clusters)
     ]
     cluster_keys = [(cluster["kind"], cluster["tier"], cluster["fingerprint"]) for cluster in clusters]
     if len(cluster_keys) != len(set(cluster_keys)):
-        raise ContractError(f"{label}.{collection_key} содержит повторный отпечаток кластера")
+        raise ContractError(f"{label}.{collection_key} contains a duplicate cluster fingerprint")
     if accepted:
         _validate_cross_profile_review_consistency(raw_clusters, clusters, label)
     result: dict[str, Any] = {"profile_fingerprint": profile_fingerprint, "clusters": clusters}
@@ -359,14 +358,14 @@ def _validated_source_metadata(raw: dict[str, Any], label: str) -> dict[str, Any
     revision = _require_git_revision(raw.get("source_revision"), f"{label}.source_revision")
     dirty = raw.get("source_dirty")
     if not isinstance(dirty, bool):
-        raise ContractError(f"{label}.source_dirty должен быть логическим значением")
+        raise ContractError(f"{label}.source_dirty must be a boolean")
     status = raw.get("source_status")
     if not isinstance(status, list) or not all(isinstance(item, str) for item in status):
-        raise ContractError(f"{label}.source_status должен быть массивом строк")
+        raise ContractError(f"{label}.source_status must be an array of strings")
     if len(status) > MAX_SOURCE_STATUS_ENTRIES:
-        raise ContractError(f"{label}.source_status превышает лимит записей")
+        raise ContractError(f"{label}.source_status exceeds the entry limit")
     if sum(len(item.encode("utf-8")) for item in status) > MAX_SOURCE_STATUS_BYTES:
-        raise ContractError(f"{label}.source_status превышает лимит байтов")
+        raise ContractError(f"{label}.source_status exceeds the byte limit")
     status_digest = _require_sha256(
         raw.get("source_status_digest"),
         f"{label}.source_status_digest",
@@ -374,19 +373,19 @@ def _validated_source_metadata(raw: dict[str, Any], label: str) -> dict[str, Any
     )
     status_truncated = raw.get("source_status_truncated")
     if not isinstance(status_truncated, bool):
-        raise ContractError(f"{label}.source_status_truncated должен быть логическим значением")
+        raise ContractError(f"{label}.source_status_truncated must be a boolean")
     scope_paths = raw.get("source_scope_paths")
     if not isinstance(scope_paths, list) or not all(isinstance(item, str) for item in scope_paths):
-        raise ContractError(f"{label}.source_scope_paths должен быть массивом строк")
+        raise ContractError(f"{label}.source_scope_paths must be an array of strings")
     normalized_scope_paths = [
         _require_path(path, f"{label}.source_scope_paths[{index}]") for index, path in enumerate(scope_paths)
     ]
     if normalized_scope_paths != sorted(set(normalized_scope_paths)):
-        raise ContractError(f"{label}.source_scope_paths должен содержать уникальные пути в устойчивом порядке")
+        raise ContractError(f"{label}.source_scope_paths must contain unique paths in stable order")
     if len(normalized_scope_paths) > MAX_SOURCE_SCOPE_PATHS:
-        raise ContractError(f"{label}.source_scope_paths превышает лимит путей")
+        raise ContractError(f"{label}.source_scope_paths exceeds the path limit")
     if sum(len(path.encode("utf-8")) for path in normalized_scope_paths) > MAX_SOURCE_SCOPE_PATH_BYTES:
-        raise ContractError(f"{label}.source_scope_paths превышает лимит байтов")
+        raise ContractError(f"{label}.source_scope_paths exceeds the byte limit")
     content_digest = _require_sha256(
         raw.get("source_content_digest"),
         f"{label}.source_content_digest",
@@ -420,7 +419,7 @@ def _attach_source_metadata(result: dict[str, Any], document: dict[str, Any]) ->
 
 def _required_source_metadata(raw: dict[str, Any], label: str) -> dict[str, Any]:
     if raw.get("source_revision") is None:
-        raise ContractError(f"{label}.source_revision отсутствует")
+        raise ContractError(f"{label}.source_revision is missing")
     return _validated_source_metadata(raw, label)
 
 
@@ -526,7 +525,7 @@ def _cluster_lineage(
 ) -> dict[str, Any]:
     reference = current or accepted
     if reference is None:
-        raise ValueError("Для lineage нужен текущий или принятый кластер")
+        raise ValueError("Lineage requires a current or accepted cluster")
     current_candidate_key = _candidate_key(current) if current is not None else None
     accepted_candidate_key = _candidate_key(accepted) if accepted is not None else None
     current_review_key = _review_key(current) if current is not None else None
@@ -830,8 +829,8 @@ def _encode_result(result: dict[str, Any]) -> bytes:
 
 
 def _write_atomic_at(directory_fd: int, name: str, content: bytes) -> None:
-    # Публикация относительно удерживаемого directory_fd не даёт подменить проверенный `.slopo/local` между
-    # проверкой пути и атомарной заменой файла.
+    # Publishing relative to the held directory_fd prevents replacement of the verified `.slopo/local`
+    # between path validation and atomic file replacement.
     temporary_name = f".{name}.{secrets.token_hex(12)}"
     descriptor = os.open(
         temporary_name,
@@ -890,7 +889,7 @@ def _append_private_file(path: Path, content: bytes) -> None:
         try:
             opened = os.fstat(descriptor)
             if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1:
-                raise ContractError("Локальный журнал Slopo должен быть обычным файлом", code="unsafe_output_path")
+                raise ContractError("The local Slopo log must be a regular file", code="unsafe_output_path")
             with os.fdopen(descriptor, "ab") as stream:
                 stream.write(content)
                 stream.flush()
@@ -938,12 +937,12 @@ def _versioned_input_paths(repository_root: Path) -> dict[str, Path]:
     try:
         decoded = raw.decode("utf-8")
     except UnicodeDecodeError as error:
-        raise ContractError("Git вернул некорректный список версионируемых файлов") from error
+        raise ContractError("Git returned an invalid list of tracked files") from error
     relative_paths = [path for path in decoded.split("\0") if path]
     if len(relative_paths) > MAX_SOURCE_SCOPE_PATHS:
-        raise ContractError("Список версионируемых файлов превышает закреплённый предел")
+        raise ContractError("The tracked-file list exceeds the pinned limit")
     return {
-        f"версионируемый вход {index}": repository_root / _require_path(path, "версионируемый путь Git")
+        f"tracked input {index}": repository_root / _require_path(path, "tracked Git path")
         for index, path in enumerate(relative_paths)
     }
 
@@ -952,10 +951,10 @@ def _canonical_ratchet_inputs(repository_root: Path) -> dict[str, Path]:
     slopo_root = repository_root / ".slopo"
     profile = _profile_name()
     return {
-        "закреплённое описание инструментов": slopo_root / f"{profile}-toolchain.json",
-        "закреплённый основной профиль": slopo_root / f"{profile}.yaml",
-        "закреплённый мягкий профиль": slopo_root / f"{profile}-loose.yaml",
-        "штатный список исключений": slopo_root / f"{profile}.ignore.txt",
+        "pinned toolchain descriptor": slopo_root / f"{profile}-toolchain.json",
+        "pinned main profile": slopo_root / f"{profile}.yaml",
+        "pinned loose profile": slopo_root / f"{profile}-loose.yaml",
+        "native ignore list": slopo_root / f"{profile}.ignore.txt",
     }
 
 
@@ -964,13 +963,13 @@ def _resolved_local_root(repository_root: Path) -> Path:
     slopo_root = root / ".slopo"
     if slopo_root.is_symlink() or not slopo_root.is_dir():
         raise ContractError(
-            "Каталог .slopo должен быть обычным каталогом внутри анализируемого репозитория",
+            "The .slopo directory must be a regular directory inside the analyzed repository",
             code="unsafe_output_path",
         )
     local_root = slopo_root / "local"
     if local_root.is_symlink() or (local_root.exists() and not local_root.is_dir()):
         raise ContractError(
-            "Каталог .slopo/local должен быть обычным каталогом без символических ссылок",
+            "The .slopo/local directory must be a regular directory without symbolic links",
             code="unsafe_output_path",
         )
     return local_root.resolve(strict=False)
@@ -991,14 +990,14 @@ def _exclusive_local_lock(repository_root: Path) -> Generator[_LocalLock]:
     slopo_root = root / ".slopo"
     if slopo_root.is_symlink() or not slopo_root.is_dir():
         raise ContractError(
-            "Каталог .slopo должен быть обычным каталогом внутри анализируемого репозитория",
+            "The .slopo directory must be a regular directory inside the analyzed repository",
             code="unsafe_lock_path",
         )
     directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW
     try:
         slopo_fd = os.open(slopo_root, directory_flags)
     except OSError as error:
-        raise ContractError("Не удалось безопасно открыть каталог .slopo", code="unsafe_lock_path") from error
+        raise ContractError("Could not safely open the .slopo directory", code="unsafe_lock_path") from error
     local_fd: int | None = None
     lock_fd: int | None = None
     token = None
@@ -1009,29 +1008,29 @@ def _exclusive_local_lock(repository_root: Path) -> Generator[_LocalLock]:
             local_fd = os.open("local", directory_flags, dir_fd=slopo_fd)
         except OSError as error:
             raise ContractError(
-                "Не удалось безопасно открыть каталог .slopo/local",
+                "Could not safely open the .slopo/local directory",
                 code="unsafe_lock_path",
             ) from error
         local_stat = os.fstat(local_fd)
         if not stat.S_ISDIR(local_stat.st_mode) or not _same_open_path(slopo_fd, "local", local_fd):
             raise ContractError(
-                "Каталог .slopo/local был подменён во время подготовки блокировки",
+                "The .slopo/local directory was replaced while preparing the lock",
                 code="unsafe_lock_path",
             )
         os.fchmod(local_fd, 0o700)
         lock_flags = os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW
-        # O_NOFOLLOW сохраняет одну точку взаимного исключения: ссылка на другой inode не должна открыть
-        # параллельному процессу независимую блокировку для тех же DB и отчётов.
+        # O_NOFOLLOW preserves a single mutual-exclusion point: a link to another inode must not let a
+        # concurrent process acquire an independent lock for the same databases and reports.
         lock_name = f"{_profile_name()}.lock"
         try:
             lock_fd = os.open(lock_name, lock_flags, 0o600, dir_fd=local_fd)
         except OSError as error:
             if error.errno in {errno.ELOOP, errno.EMLINK}:
                 raise ContractError(
-                    "Файл блокировки .slopo/local подменён символической ссылкой",
+                    "The .slopo/local lock file was replaced with a symbolic link",
                     code="unsafe_lock_path",
                 ) from error
-            raise ContractError("Не удалось безопасно открыть файл блокировки", code="unsafe_lock_path") from error
+            raise ContractError("Could not safely open the lock file", code="unsafe_lock_path") from error
         lock_stat = os.fstat(lock_fd)
         if (
             not stat.S_ISREG(lock_stat.st_mode)
@@ -1039,7 +1038,7 @@ def _exclusive_local_lock(repository_root: Path) -> Generator[_LocalLock]:
             or not _same_open_path(local_fd, lock_name, lock_fd)
         ):
             raise ContractError(
-                "Файл блокировки .slopo/local не является единственным обычным файлом",
+                "The .slopo/local lock file is not a unique regular file",
                 code="unsafe_lock_path",
             )
         os.fchmod(lock_fd, 0o600)
@@ -1047,7 +1046,7 @@ def _exclusive_local_lock(repository_root: Path) -> Generator[_LocalLock]:
             fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise ContractError(
-                "Другой процесс уже изменяет локальные артефакты Slopo",
+                "Another process is already modifying local Slopo artifacts",
                 code="ratchet_busy",
             ) from error
         active_lock = _LocalLock(
@@ -1062,7 +1061,7 @@ def _exclusive_local_lock(repository_root: Path) -> Generator[_LocalLock]:
         yield active_lock
         if not _same_open_path(local_fd, lock_name, lock_fd):
             raise ContractError(
-                "Файл блокировки .slopo/local был подменён во время выполнения",
+                "The .slopo/local lock file was replaced during execution",
                 code="unsafe_lock_path",
             )
     finally:
@@ -1087,12 +1086,12 @@ def _assert_active_local_root() -> None:
         current = os.stat(active_lock.local_root, follow_symlinks=False)
     except FileNotFoundError as error:
         raise ContractError(
-            "Каталог .slopo/local исчез во время выполнения",
+            "The .slopo/local directory disappeared during execution",
             code="unsafe_lock_path",
         ) from error
     if (opened.st_dev, opened.st_ino) != (current.st_dev, current.st_ino):
         raise ContractError(
-            "Каталог .slopo/local был подменён во время выполнения",
+            "The .slopo/local directory was replaced during execution",
             code="unsafe_lock_path",
         )
 
@@ -1112,10 +1111,10 @@ def _protected_local_artifacts(
         databases.add(profile_artifacts["database"])
         reports.update({profile_artifacts["main_report"], profile_artifacts["loose_report"]})
     protected = {
-        "локальный manifest": local_root / f"{profile}-current.json",
-        "локальное evidence": local_root / f"{profile}-evidence.json",
-        "журнал Slopo": local_root / f"{profile}-slopo.log",
-        "файл блокировки": local_root / f"{profile}.lock",
+        "local manifest": local_root / f"{profile}-current.json",
+        "local evidence": local_root / f"{profile}-evidence.json",
+        "Slopo log": local_root / f"{profile}-slopo.log",
+        "lock file": local_root / f"{profile}.lock",
     }
     for index, database in enumerate(sorted(databases)):
         protected.update(
@@ -1124,18 +1123,18 @@ def _protected_local_artifacts(
                 f"Slopo DB journal {index}": database.with_name(f"{database.name}-journal"),
                 f"Slopo DB shared memory {index}": database.with_name(f"{database.name}-shm"),
                 f"Slopo DB WAL {index}": database.with_name(f"{database.name}-wal"),
-                f"маркер кэша индекса {index}": database.with_name(f"{database.name}.cache.json"),
+                f"index cache marker {index}": database.with_name(f"{database.name}.cache.json"),
             }
         )
     for index, report in enumerate(sorted(reports)):
-        protected[f"отчёт Slopo {index}"] = report
+        protected[f"Slopo report {index}"] = report
     return protected
 
 
 def _configured_profile_artifacts(repository_root: Path) -> dict[str, Path] | None:
     canonical_inputs = _canonical_ratchet_inputs(repository_root)
-    main_config = canonical_inputs["закреплённый основной профиль"]
-    loose_config = canonical_inputs["закреплённый мягкий профиль"]
+    main_config = canonical_inputs["pinned main profile"]
+    loose_config = canonical_inputs["pinned loose profile"]
     if not main_config.is_file() or not loose_config.is_file():
         return None
     return _profile_artifacts(repository_root, main_config, loose_config)
@@ -1154,22 +1153,22 @@ def _validated_ratchet_paths(
     validated: dict[str, Path] = {}
     for label, (raw_path, access) in local_paths.items():
         if access not in {"input", "output"}:
-            raise ContractError(f"Неизвестная роль локального пути: {label}")
+            raise ContractError(f"Unknown local path role: {label}")
         expanded = Path(os.path.abspath(raw_path.expanduser()))
         resolved = expanded.resolve(strict=False)
         if resolved.parent != local_root or resolved.name in {"", ".", ".."}:
             raise ContractError(
-                f"{label} должен быть отдельным файлом непосредственно внутри .slopo/local",
+                f"{label} must be a separate file directly inside .slopo/local",
                 code="unsafe_input_path" if access == "input" else "unsafe_output_path",
             )
         if expanded.is_symlink():
             raise ContractError(
-                f"{label} не должен проходить через символическую ссылку",
+                f"{label} must not traverse a symbolic link",
                 code="unsafe_input_path" if access == "input" else "unsafe_output_path",
             )
         if _uses_symlink_below_repository(expanded, repository_root):
             raise ContractError(
-                f"{label} не должен проходить через символический каталог внутри репозитория",
+                f"{label} must not traverse a symbolic directory inside the repository",
                 code="unsafe_input_path" if access == "input" else "unsafe_output_path",
             )
         validated[label] = resolved
@@ -1183,7 +1182,7 @@ def _validated_ratchet_paths(
         for right_label, right_path in local_items[index + 1 :]:
             if _paths_alias(left_path, right_path):
                 raise ContractError(
-                    f"{left_label} и {right_label} должны быть разными файлами",
+                    f"{left_label} and {right_label} must be different files",
                     code="output_path_collision",
                 )
         allowed_roles = allowed_artifact_roles.get(left_label, set())
@@ -1192,7 +1191,7 @@ def _validated_ratchet_paths(
                 continue
             if protected_path is not None and _paths_alias(left_path, protected_path):
                 raise ContractError(
-                    f"{left_label} не должен совпадать с защищённым путём {protected_label}",
+                    f"{left_label} must not match protected path {protected_label}",
                     code="output_path_collision",
                 )
 
@@ -1207,19 +1206,19 @@ def _validated_ratchet_paths(
             or _uses_symlink_below_repository(expanded_registry, repository_root)
         ):
             raise ContractError(
-                f"update-baseline может изменять только .slopo/{profile}.accepted.json",
+                f"update-baseline may modify only .slopo/{profile}.accepted.json",
                 code="unsafe_output_path",
             )
         if expanded_registry.exists():
             registry_stat = expanded_registry.stat(follow_symlinks=False)
             if not stat.S_ISREG(registry_stat.st_mode) or registry_stat.st_nlink != 1:
                 raise ContractError(
-                    "Версионируемый реестр должен быть отдельным обычным файлом",
+                    "The versioned registry must be a separate regular file",
                     code="unsafe_output_path",
                 )
         if any(_paths_alias(canonical_registry, local_path) for local_path in validated.values()):
             raise ContractError(
-                "Версионируемый реестр не должен совпадать с локальным входом",
+                "The versioned registry must not match a local input",
                 code="output_path_collision",
             )
         validated["registry"] = canonical_registry
@@ -1248,8 +1247,8 @@ def _validate_scan_outputs(
         local_paths={"manifest": (args.manifest, "output"), "evidence": (args.evidence, "output")},
         protected_paths=protected_inputs,
         allowed_artifact_roles={
-            "manifest": {"локальный manifest"},
-            "evidence": {"локальное evidence"},
+            "manifest": {"local manifest"},
+            "evidence": {"local evidence"},
         },
         profile_artifacts=artifacts,
     )
@@ -1269,12 +1268,12 @@ def _validate_proposal_output(args: argparse.Namespace) -> Path:
             "proposal output": (args.output, "output"),
         },
         protected_paths={
-            "вход manifest": args.manifest,
+            "manifest input": args.manifest,
             "registry": args.registry,
             **_canonical_ratchet_inputs(repository_root),
             **_versioned_input_paths(repository_root),
         },
-        allowed_artifact_roles={"manifest": {"локальный manifest", "вход manifest"}},
+        allowed_artifact_roles={"manifest": {"local manifest", "manifest input"}},
         profile_artifacts=_configured_profile_artifacts(repository_root),
     )
     args.repository_root = repository_root
@@ -1295,7 +1294,7 @@ def _validate_update_paths(args: argparse.Namespace) -> Path:
             **_canonical_ratchet_inputs(repository_root),
             **_versioned_input_paths(repository_root),
         },
-        allowed_artifact_roles={"manifest": {"локальный manifest"}},
+        allowed_artifact_roles={"manifest": {"local manifest"}},
         profile_artifacts=_configured_profile_artifacts(repository_root),
         registry_output=args.registry,
     )
@@ -1337,12 +1336,12 @@ def _validate_check_evidence(args: argparse.Namespace) -> None:
     evidence = Path(os.path.abspath(args.evidence.expanduser()))
     if evidence.is_symlink():
         raise ContractError(
-            "Файл доказательства check не должен быть символической ссылкой",
+            "The check evidence file must not be a symbolic link",
             code="unsafe_output_path",
         )
     if _paths_alias(evidence, args.manifest) or _paths_alias(evidence, args.registry):
         raise ContractError(
-            "Файл доказательства check не должен совпадать с manifest или реестром",
+            "The check evidence file must not match the manifest or registry",
             code="output_path_collision",
         )
     args.evidence = evidence
@@ -1366,7 +1365,7 @@ def _canonical_registry(raw: dict[str, Any], normalized: dict[str, Any]) -> dict
         key = (raw_cluster["kind"], raw_cluster["tier"], raw_cluster["fingerprint"])
         metadata_by_key[key] = {
             "classification": raw_cluster["classification"],
-            "reason_ru": raw_cluster["reason_ru"],
+            "reason": raw_cluster["reason"],
             "owner": raw_cluster["owner"],
         }
     clusters = []
@@ -1389,19 +1388,19 @@ def _materialize_reviewed_proposal(raw: dict[str, Any]) -> dict[str, Any]:
     if raw_review_candidates is None:
         return raw
     if not isinstance(raw_review_candidates, list):
-        raise ContractError("proposal.review_candidates должен быть массивом")
+        raise ContractError("proposal.review_candidates must be an array")
     raw_clusters = raw.get("accepted_clusters")
     if not isinstance(raw_clusters, list):
-        raise ContractError("proposal.accepted_clusters должен быть массивом")
+        raise ContractError("proposal.accepted_clusters must be an array")
 
     normalized_clusters: list[dict[str, Any]] = []
     for index, raw_cluster in enumerate(raw_clusters):
         if not isinstance(raw_cluster, dict):
-            raise ContractError(f"proposal.accepted_clusters[{index}] должен быть JSON-объектом")
+            raise ContractError(f"proposal.accepted_clusters[{index}] must be a JSON object")
         structural_cluster = {
             **raw_cluster,
             "classification": "low-signal",
-            "reason_ru": "Служебное решение проверяет только структуру локального черновика.",
+            "reason": "This internal decision validates only the structure of the local proposal.",
             "owner": "ratchet/structure",
         }
         normalized = _normalize_cluster(
@@ -1413,10 +1412,10 @@ def _materialize_reviewed_proposal(raw: dict[str, Any]) -> dict[str, Any]:
         expected_review_key = _review_key(normalized)
         if raw_cluster.get("candidate_key") != expected_candidate_key:
             raise ContractError(
-                f"proposal.accepted_clusters[{index}].candidate_key не соответствует составу участников"
+                f"proposal.accepted_clusters[{index}].candidate_key does not match the member composition"
             )
         if raw_cluster.get("review_key") != expected_review_key:
-            raise ContractError(f"proposal.accepted_clusters[{index}].review_key не соответствует форме кластера")
+            raise ContractError(f"proposal.accepted_clusters[{index}].review_key does not match the cluster shape")
         normalized_clusters.append(normalized)
 
     clusters_by_candidate: dict[str, list[dict[str, Any]]] = {}
@@ -1427,29 +1426,29 @@ def _materialize_reviewed_proposal(raw: dict[str, Any]) -> dict[str, Any]:
     for index, candidate in enumerate(raw_review_candidates):
         label = f"proposal.review_candidates[{index}]"
         if not isinstance(candidate, dict):
-            raise ContractError(f"{label} должен быть JSON-объектом")
+            raise ContractError(f"{label} must be a JSON object")
         candidate_key = _require_sha256(candidate.get("candidate_key"), f"{label}.candidate_key", prefixed=True)
         if candidate_key in review_metadata:
-            raise ContractError("proposal.review_candidates содержит повторный candidate_key")
+            raise ContractError("proposal.review_candidates contains a duplicate candidate_key")
         clusters = clusters_by_candidate.get(candidate_key)
         if clusters is None:
-            raise ContractError(f"{label}.candidate_key не ссылается на кластер черновика")
+            raise ContractError(f"{label}.candidate_key does not reference a proposal cluster")
         expected_review_keys = {_review_key(cluster) for cluster in clusters}
         if len(expected_review_keys) != 1 or candidate.get("review_key") not in expected_review_keys:
-            raise ContractError(f"{label}.review_key не соответствует форме кластеров")
+            raise ContractError(f"{label}.review_key does not match the cluster shapes")
         expected_kind = clusters[0]["kind"]
         if candidate.get("kind") != expected_kind:
-            raise ContractError(f"{label}.kind не соответствует кластерам")
+            raise ContractError(f"{label}.kind does not match the clusters")
         expected_tiers = sorted(cluster["tier"] for cluster in clusters)
         if candidate.get("tiers") != expected_tiers:
-            raise ContractError(f"{label}.tiers не соответствует tier-specific записям")
+            raise ContractError(f"{label}.tiers does not match the tier-specific records")
         expected_fingerprints = sorted(cluster["fingerprint"] for cluster in clusters)
         if candidate.get("cluster_fingerprints") != expected_fingerprints:
-            raise ContractError(f"{label}.cluster_fingerprints не соответствует кластерам")
+            raise ContractError(f"{label}.cluster_fingerprints does not match the clusters")
         review_metadata[candidate_key] = _validated_review_metadata(candidate, label)
 
     if set(review_metadata) != set(clusters_by_candidate):
-        raise ContractError("proposal.review_candidates должен покрывать каждый состав участников ровно один раз")
+        raise ContractError("proposal.review_candidates must cover each member composition exactly once")
 
     materialized_clusters = []
     for raw_cluster, normalized in zip(raw_clusters, normalized_clusters, strict=True):
@@ -1461,7 +1460,7 @@ def _materialize_reviewed_proposal(raw: dict[str, Any]) -> dict[str, Any]:
 def _run_update_baseline(args: argparse.Namespace) -> int:
     _validate_update_paths(args)
     if args.proposal.resolve() == args.registry.resolve():
-        raise ContractError("Черновик и реестр должны быть разными файлами")
+        raise ContractError("The proposal and registry must be different files")
     current_raw = _load_json(args.manifest, "manifest")
     current = _normalize_document(current_raw, accepted=False, label="manifest")
     manifest_source = _required_source_metadata(current_raw, "manifest")
@@ -1471,7 +1470,7 @@ def _run_update_baseline(args: argparse.Namespace) -> int:
     proposal_source = _required_source_metadata(materialized_proposal, "proposal")
     if manifest_source["source_scope_paths"] != proposal_source["source_scope_paths"]:
         raise ContractError(
-            "Область исходников изменилась между формированием и ручной проверкой черновика базовой линии",
+            "The source scope changed between proposal generation and manual review",
             code="source_identity_changed",
         )
     current_source = _source_metadata(args.repository_root, manifest_source["source_scope_paths"])
@@ -1479,23 +1478,23 @@ def _run_update_baseline(args: argparse.Namespace) -> int:
         manifest_source
     ) != _source_identity(current_source):
         raise ContractError(
-            "Исходное дерево изменилось после формирования или ручной проверки черновика базовой линии",
+            "The source tree changed after proposal generation or manual review",
             code="source_identity_changed",
         )
     pinned_scope_paths, pinned_profile_fingerprint = _pinned_update_scope_paths(args.repository_root)
     if current["profile_fingerprint"] != pinned_profile_fingerprint:
         raise ContractError(
-            "Профиль файла состава отличается от текущего закреплённого профиля",
+            "The manifest profile differs from the current pinned profile",
             code="profile_config_mismatch",
         )
     if manifest_source["source_scope_paths"] != sorted(pinned_scope_paths):
         raise ContractError(
-            "Закреплённая область исходников изменилась после формирования черновика базовой линии",
+            "The pinned source scope changed after proposal generation",
             code="source_identity_changed",
         )
     confirmed_profile = _require_sha256(args.confirm_profile, "--confirm-profile", prefixed=True)
     if confirmed_profile != current["profile_fingerprint"]:
-        raise ContractError("--confirm-profile не соответствует текущему manifest")
+        raise ContractError("--confirm-profile does not match the current manifest")
     findings = _compare(current, proposal)
     if findings:
         result = _bounded_result("blocked", findings, current["profile_fingerprint"])
@@ -1504,7 +1503,7 @@ def _run_update_baseline(args: argparse.Namespace) -> int:
     canonical = _canonical_registry(materialized_proposal, proposal)
     registry_content = (json.dumps(canonical, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
     if len(registry_content) > MAX_ARTIFACT_BYTES:
-        raise ContractError("Проверенный реестр превышает лимит 4 МиБ")
+        raise ContractError("The reviewed registry exceeds the 4 MiB limit")
     _write_atomic(args.registry, registry_content)
     result = _bounded_result("updated", [], current["profile_fingerprint"])
     _attach_source_metadata(result, current_source)
@@ -1523,17 +1522,17 @@ def _accepted_review_metadata(
     for raw_cluster in registry_raw["accepted_clusters"]:
         key = (raw_cluster["kind"], raw_cluster["tier"], raw_cluster["fingerprint"])
         if key not in normalized_by_key:
-            raise ContractError("registry содержит несогласованную tier-specific запись")
+            raise ContractError("registry contains an inconsistent tier-specific record")
         result[key] = {
             "classification": raw_cluster["classification"],
-            "reason_ru": raw_cluster["reason_ru"],
+            "reason": raw_cluster["reason"],
             "owner": raw_cluster["owner"],
         }
     return result
 
 
 def _preserved_group_review(reviews: list[dict[str, str]]) -> dict[str, str] | None:
-    """Сохраняет общее решение профилей, не превращая различие исторических формулировок в повторный разбор."""
+    """Preserve a shared profile decision without re-reviewing historical wording differences."""
     if not reviews:
         return None
     decisions = {(review["classification"], review["owner"]) for review in reviews}
@@ -1546,11 +1545,11 @@ def _preserved_group_review(reviews: list[dict[str, str]]) -> dict[str, str] | N
             review["tier"],
             review["fingerprint"],
         ),
-    )["reason_ru"]
+    )["reason"]
     classification, owner = next(iter(decisions))
     return {
         "classification": classification,
-        "reason_ru": selected_reason,
+        "reason": selected_reason,
         "owner": owner,
     }
 
@@ -1647,7 +1646,7 @@ def _proposal_review_projection(
         previous_reviews = candidate.pop("previous_reviews")
         metadata = _preserved_group_review(preserved) if not requires_review else None
         if metadata is None:
-            metadata = {"classification": "unclassified", "reason_ru": "", "owner": ""}
+            metadata = {"classification": "unclassified", "reason": "", "owner": ""}
         review_candidates.append(
             {
                 "candidate_key": candidate["candidate_key"],
@@ -1676,9 +1675,9 @@ def _proposal_review_projection(
 def _run_propose_baseline(args: argparse.Namespace) -> int:
     _validate_proposal_output(args)
     if args.output.exists() and not args.replace:
-        raise ContractError(f"Черновик уже существует; используйте --replace после проверки: {args.output}")
+        raise ContractError(f"The proposal already exists; review it before using --replace: {args.output}")
     if args.registry is not None and args.output.resolve() == args.registry.resolve():
-        raise ContractError("Черновик нельзя писать прямо в версионируемый реестр")
+        raise ContractError("The proposal cannot be written directly to the versioned registry")
     current_raw = _load_json(args.manifest, "manifest")
     current = _normalize_document(current_raw, accepted=False, label="manifest")
     source_metadata = _required_source_metadata(current_raw, "manifest")
@@ -1713,7 +1712,7 @@ def _run_propose_baseline(args: argparse.Namespace) -> int:
     }
     content = (json.dumps(proposal, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
     if len(content) > MAX_ARTIFACT_BYTES:
-        raise ContractError("Черновик базовой линии превышает лимит 4 МиБ")
+        raise ContractError("The baseline proposal exceeds the 4 MiB limit")
     _write_atomic(args.output, content)
     result = {
         "schema_version": SCHEMA_VERSION,
@@ -1732,7 +1731,7 @@ def _load_slopo_units(
     database: Path,
 ) -> tuple[list[dict[str, Any]], dict[tuple[str, int, int], dict[str, Any]], set[str]]:
     if not database.is_file():
-        raise ContractError(f"Slopo DB отсутствует: {database}")
+        raise ContractError(f"Slopo database does not exist: {database}")
     try:
         with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as connection:
             file_rows = connection.execute("SELECT path FROM files ORDER BY path").fetchall()
@@ -1745,10 +1744,10 @@ def _load_slopo_units(
                 """
             ).fetchall()
     except sqlite3.Error as error:
-        raise ContractError(f"Slopo DB не соответствует ожидаемой schema: {database}: {error}") from error
+        raise ContractError(f"Slopo database does not match the expected schema: {database}: {error}") from error
     source_paths = {_require_path(row[0], "Slopo DB file path") for row in file_rows}
     if len(source_paths) != len(file_rows):
-        raise ContractError("Slopo DB содержит повторяющиеся пути исходных файлов")
+        raise ContractError("Slopo database contains duplicate source paths")
     ordinal_by_identity: dict[tuple[str, str, str], int] = {}
     units: list[dict[str, Any]] = []
     by_location: dict[tuple[str, int, int], dict[str, Any]] = {}
@@ -1766,12 +1765,12 @@ def _load_slopo_units(
                 "body_hash": body_hash,
                 "ordinal": ordinal,
             },
-            "вхождение в базе Slopo",
+            "Slopo database occurrence",
             require_fingerprint=False,
         )
         location = (path, start_line, end_line)
         if location in by_location:
-            raise ContractError(f"Slopo DB содержит неоднозначную позицию: {path}:{start_line}-{end_line}")
+            raise ContractError(f"Slopo database contains an ambiguous location: {path}:{start_line}-{end_line}")
         units.append(member)
         by_location[location] = member
     return units, by_location, source_paths
@@ -1802,7 +1801,7 @@ def _semantic_clusters(
 ) -> list[dict[str, Any]]:
     index_path = report_directory / "index.md"
     if not index_path.is_file():
-        raise ContractError(f"Отчёт Slopo {tier} не завершён: отсутствует {index_path}")
+        raise ContractError(f"The {tier} Slopo report is incomplete: {index_path} is missing")
     clusters: list[dict[str, Any]] = []
     for cluster_path in sorted(report_directory.glob("cluster-*.md")):
         text = cluster_path.read_text(encoding="utf-8")
@@ -1812,12 +1811,12 @@ def _semantic_clusters(
             member = units_by_location.get(location)
             if member is None:
                 raise ContractError(
-                    "Отчёт Slopo ссылается на отсутствующее в базе вхождение: "
+                    "The Slopo report references an occurrence missing from the database: "
                     f"{location[0]}:{location[1]}-{location[2]}"
                 )
             members.append(member)
         if len(members) < 2:
-            raise ContractError(f"Отчёт кластера Slopo не содержит двух участников: {cluster_path}")
+            raise ContractError(f"The Slopo cluster report does not contain two members: {cluster_path}")
         if len({member["body_hash"] for member in members}) < 2:
             continue
         clusters.append(
@@ -1846,7 +1845,7 @@ def _run_collect_manifest(args: argparse.Namespace) -> int:
     source_metadata = _source_metadata(args.repository_root, source_paths)
     cluster_keys = [(cluster["kind"], cluster["tier"], cluster["fingerprint"]) for cluster in clusters]
     if len(cluster_keys) != len(set(cluster_keys)):
-        raise ContractError("Файлы Slopo содержат повторный отпечаток кластера")
+        raise ContractError("Slopo files contain a duplicate cluster fingerprint")
     manifest = {
         "schema_version": SCHEMA_VERSION,
         "profile_fingerprint": profile_fingerprint,
@@ -1855,7 +1854,7 @@ def _run_collect_manifest(args: argparse.Namespace) -> int:
     }
     content = (json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
     if len(content) > MAX_ARTIFACT_BYTES:
-        raise ContractError("Файл manifest превышает лимит 4 МиБ")
+        raise ContractError("The manifest exceeds the 4 MiB limit")
     _write_atomic(args.output, content)
     result = {
         "schema_version": SCHEMA_VERSION,
@@ -1873,7 +1872,7 @@ def _run_collect_manifest(args: argparse.Namespace) -> int:
 def _toolchain_value(raw: dict[str, Any], section: str, key: str) -> Any:
     section_value = raw.get(section)
     if not isinstance(section_value, dict) or key not in section_value:
-        raise ContractError(f"toolchain.{section}.{key} отсутствует")
+        raise ContractError(f"toolchain.{section}.{key} is missing")
     return section_value[key]
 
 
@@ -1882,12 +1881,12 @@ def _canonical_ollama_model(value: Any, label: str, *, require_provider: bool) -
     provider_prefix = "ollama/"
     if require_provider:
         if not model.startswith(provider_prefix):
-            raise ContractError(f"{label} должен использовать provider ollama", code="model_binding_mismatch")
+            raise ContractError(f"{label} must use the ollama provider", code="model_binding_mismatch")
         model = model.removeprefix(provider_prefix)
     elif model.startswith(provider_prefix):
         model = model.removeprefix(provider_prefix)
     if not model or any(character.isspace() for character in model) or model.startswith("/") or model.endswith("/"):
-        raise ContractError(f"{label} содержит некорректное имя модели Ollama", code="model_binding_mismatch")
+        raise ContractError(f"{label} contains an invalid Ollama model name", code="model_binding_mismatch")
     last_component = model.rsplit("/", 1)[-1]
     if ":" not in last_component:
         model = f"{model}:latest"
@@ -1897,7 +1896,7 @@ def _canonical_ollama_model(value: Any, label: str, *, require_provider: bool) -
 def _validated_toolchain(path: Path, main_config: Path, loose_config: Path) -> tuple[dict[str, Any], str]:
     toolchain = _load_json(path, "toolchain")
     if toolchain.get("schema_version") != SCHEMA_VERSION:
-        raise ContractError(f"toolchain.schema_version должен быть равен {SCHEMA_VERSION}")
+        raise ContractError(f"toolchain.schema_version must equal {SCHEMA_VERSION}")
     profile_configs: dict[str, dict[str, Any]] = {}
     for profile_name, config_path in (("main", main_config), ("loose", loose_config)):
         expected_hash = _require_sha256(
@@ -1910,17 +1909,17 @@ def _validated_toolchain(path: Path, main_config: Path, loose_config: Path) -> t
         actual_hash = _sha256_file(config_path, f"Slopo {profile_name} config")
         if actual_hash != expected_hash:
             raise ContractError(
-                f"Конфигурация Slopo {profile_name} отличается от закреплённой SHA-256",
+                f"The {profile_name} Slopo configuration differs from its pinned SHA-256",
                 code="profile_config_mismatch",
             )
         profile_configs[profile_name] = _load_yaml_config(config_path, f"Slopo {profile_name} config")
     ollama = toolchain.get("ollama")
     if not isinstance(ollama, dict):
-        raise ContractError("toolchain.ollama должен быть JSON-объектом")
+        raise ContractError("toolchain.ollama must be a JSON object")
     slopo_model = _require_string(ollama.get("slopo_model"), "toolchain.ollama.slopo_model")
     if any(config.get("embedding_model") != slopo_model for config in profile_configs.values()):
         raise ContractError(
-            "Модель toolchain.ollama.slopo_model не совпадает с embedding_model профилей Slopo",
+            "toolchain.ollama.slopo_model does not match the Slopo profile embedding_model",
             code="model_profile_mismatch",
         )
     installed_model = _require_string(ollama.get("installed_model"), "toolchain.ollama.installed_model")
@@ -1934,20 +1933,20 @@ def _validated_toolchain(path: Path, main_config: Path, loose_config: Path) -> t
         require_provider=False,
     ):
         raise ContractError(
-            "Модель профилей Slopo не совпадает с моделью Ollama, для которой закреплена контрольная сумма",
+            "The Slopo profile model does not match the Ollama model with the pinned checksum",
             code="model_binding_mismatch",
         )
     if _require_string(ollama.get("url_env"), "toolchain.ollama.url_env") != "OLLAMA_API_BASE":
         raise ContractError(
-            "toolchain.ollama.url_env должен быть равен OLLAMA_API_BASE",
+            "toolchain.ollama.url_env must equal OLLAMA_API_BASE",
             code="model_url_env_mismatch",
         )
     runtime = toolchain.get("runtime")
     if not isinstance(runtime, dict):
-        raise ContractError("toolchain.runtime должен быть JSON-объектом")
+        raise ContractError("toolchain.runtime must be a JSON object")
     timeouts = runtime.get("native_timeouts_seconds")
     if not isinstance(timeouts, dict) or set(timeouts) != {"show-config", "index", "embed", "analyze"}:
-        raise ContractError("toolchain.runtime.native_timeouts_seconds содержит неполный набор команд")
+        raise ContractError("toolchain.runtime.native_timeouts_seconds contains an incomplete command set")
     for command, timeout in timeouts.items():
         _require_positive_int(timeout, f"toolchain.runtime.native_timeouts_seconds.{command}")
     _require_positive_int(
@@ -1955,14 +1954,14 @@ def _validated_toolchain(path: Path, main_config: Path, loose_config: Path) -> t
         "toolchain.runtime.scope_probe_timeout_seconds",
     )
     if runtime.get("native_command_output_max_bytes") != MAX_NATIVE_COMMAND_OUTPUT_BYTES:
-        raise ContractError("toolchain.runtime.native_command_output_max_bytes не соответствует ограничению вывода")
+        raise ContractError("toolchain.runtime.native_command_output_max_bytes does not match the output limit")
     evidence = toolchain.get("evidence")
     if (
         not isinstance(evidence, dict)
         or evidence.get("max_findings") != MAX_FINDINGS
         or evidence.get("max_bytes") != MAX_OUTPUT_BYTES
     ):
-        raise ContractError("toolchain.evidence не соответствует политике ограниченного доказательства")
+        raise ContractError("toolchain.evidence does not match the bounded-evidence policy")
     canonical_toolchain = json.dumps(toolchain, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     profile_fingerprint = _digest("slopo-ratchet-profile-v1", canonical_toolchain)
     return toolchain, profile_fingerprint
@@ -1980,16 +1979,16 @@ def _native_timeout(toolchain: dict[str, Any], command: str) -> int:
 def _local_ollama_url(raw_url: str) -> str:
     parsed = urllib.parse.urlparse(raw_url)
     if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}:
-        raise ContractError("Ollama URL должен указывать на локальный HTTP-адрес", code="remote_model_forbidden")
+        raise ContractError("Ollama URL must point to a local HTTP address", code="remote_model_forbidden")
     if parsed.path not in {"", "/"} or parsed.params or parsed.query or parsed.fragment:
-        raise ContractError("Ollama URL должен содержать только локальный origin", code="invalid_ollama_url")
+        raise ContractError("Ollama URL must contain only a local origin", code="invalid_ollama_url")
     return raw_url.rstrip("/")
 
 
 def _check_model(toolchain: dict[str, Any], ollama_url_override: str | None) -> tuple[str, str]:
     ollama = toolchain.get("ollama")
     if not isinstance(ollama, dict):
-        raise ContractError("toolchain.ollama должен быть JSON-объектом")
+        raise ContractError("toolchain.ollama must be a JSON object")
     url_env = _require_string(ollama.get("url_env"), "toolchain.ollama.url_env")
     default_url = _require_string(ollama.get("default_url"), "toolchain.ollama.default_url")
     ollama_url = _local_ollama_url(ollama_url_override or os.environ.get(url_env) or default_url)
@@ -1999,19 +1998,19 @@ def _check_model(toolchain: dict[str, Any], ollama_url_override: str | None) -> 
             payload = response.read(MAX_OUTPUT_BYTES + 1)
     except (OSError, urllib.error.URLError) as error:
         raise ContractError(
-            f"Ollama недоступна по закреплённому локальному адресу: {ollama_url}. "
-            f"Запустите Ollama вручную; проверка не запускает процессы и не загружает модели: {error}",
+            f"Ollama is unavailable at the pinned local address: {ollama_url}. "
+            f"Start Ollama manually; preflight does not start processes or download models: {error}",
             code="ollama_unavailable",
         ) from error
     if len(payload) > MAX_OUTPUT_BYTES:
-        raise ContractError("Список моделей Ollama превышает лимит 256 КиБ", code="model_inventory_too_large")
+        raise ContractError("The Ollama model list exceeds the 256 KiB limit", code="model_inventory_too_large")
     try:
         inventory = json.loads(payload)
     except json.JSONDecodeError as error:
-        raise ContractError("Ollama вернула некорректный список моделей", code="invalid_model_inventory") from error
+        raise ContractError("Ollama returned an invalid model list", code="invalid_model_inventory") from error
     models = inventory.get("models") if isinstance(inventory, dict) else None
     if not isinstance(models, list):
-        raise ContractError("Список моделей Ollama не содержит массив models", code="invalid_model_inventory")
+        raise ContractError("The Ollama model list does not contain a models array", code="invalid_model_inventory")
     installed_model = _require_string(ollama.get("installed_model"), "toolchain.ollama.installed_model")
     canonical_installed_model = _canonical_ollama_model(
         installed_model,
@@ -2039,22 +2038,22 @@ def _check_model(toolchain: dict[str, Any], ollama_url_override: str | None) -> 
             matching.append(model)
     if not matching:
         raise ContractError(
-            f"Закреплённая модель Ollama не установлена: {installed_model}. "
-            "Заранее установите утверждённую модель; проверка не выполняет ollama pull",
+            f"The pinned Ollama model is not installed: {installed_model}. "
+            "Install the approved model in advance; preflight does not run ollama pull",
             code="missing_model",
         )
     actual_digest = matching[0].get("digest")
     if actual_digest != expected_digest:
         raise ContractError(
-            f"Контрольная сумма модели Ollama отличается от закреплённой: {installed_model}",
+            f"The Ollama model checksum differs from the pinned value: {installed_model}",
             code="model_digest_mismatch",
         )
     return expected_digest, ollama_url
 
 
 def _terminate_process_group(process: subprocess.Popen[bytes]) -> None:
-    # Группа процесса завершается целиком: иначе потомок продолжит работу и удержит канал вывода после исчерпания
-    # бюджета времени или объёма.
+    # Terminating the whole process group prevents a child from continuing to run and holding the output
+    # pipe after the time or output budget is exhausted.
     with suppress(PermissionError, ProcessLookupError):
         os.killpg(process.pid, signal.SIGTERM)
     try:
@@ -2162,14 +2161,14 @@ def _run_process_bytes(
         max_output_bytes=max_output_bytes,
     )
     if result.launch_failed:
-        raise ContractError(f"Не удалось выполнить команду предварительной проверки: {arguments[0]}")
+        raise ContractError(f"Could not run preflight command: {arguments[0]}")
     if result.overflow:
-        raise ContractError(f"Вывод команды предварительной проверки превышает лимит: {arguments[0]}")
+        raise ContractError(f"Preflight command output exceeded the limit: {arguments[0]}")
     if result.timed_out:
-        raise ContractError(f"Команда предварительной проверки превысила лимит времени: {arguments[0]}")
+        raise ContractError(f"Preflight command exceeded the time limit: {arguments[0]}")
     if result.returncode != 0:
         details = result.output.decode("utf-8", errors="replace").strip()[-2000:]
-        raise ContractError(f"Команда предварительной проверки завершилась ошибкой: {arguments[0]}: {details}")
+        raise ContractError(f"Preflight command failed: {arguments[0]}: {details}")
     return result.output
 
 
@@ -2202,18 +2201,18 @@ def _repository_scope_paths(
     try:
         source.relative_to(root)
     except ValueError as error:
-        raise ContractError("Каталог исходников выходит за границы анализируемого репозитория") from error
+        raise ContractError("The source directory is outside the analyzed repository") from error
     repository_paths: set[str] = set()
     for source_path in source_paths:
-        relative_source_path = _require_path(source_path, "путь исходника Slopo")
+        relative_source_path = _require_path(source_path, "Slopo source path")
         candidate = source / relative_source_path
         try:
             relative_repository_path = candidate.relative_to(root).as_posix()
         except ValueError as error:
-            raise ContractError("Путь исходника Slopo выходит за границы анализируемого репозитория") from error
-        repository_paths.add(_require_path(relative_repository_path, "путь исходника в репозитории"))
+            raise ContractError("The Slopo source path is outside the analyzed repository") from error
+        repository_paths.add(_require_path(relative_repository_path, "repository source path"))
     if len(repository_paths) != len(source_paths):
-        raise ContractError("Область анализа содержит неоднозначные пути исходников")
+        raise ContractError("The analysis scope contains ambiguous source paths")
     return repository_paths
 
 
@@ -2227,12 +2226,12 @@ def _source_content_digest(repository_root: Path, source_scope_paths: list[str])
             resolved.relative_to(root)
         except (FileNotFoundError, OSError, ValueError) as error:
             raise ContractError(
-                f"Исходный файл закреплённой области недоступен: {relative_path}",
+                f"Pinned-scope source file is unavailable: {relative_path}",
                 code="source_scope_changed",
             ) from error
         if resolved != candidate:
             raise ContractError(
-                f"Исходный файл закреплённой области проходит через символическую ссылку: {relative_path}",
+                f"Pinned-scope source file traverses a symbolic link: {relative_path}",
                 code="source_scope_changed",
             )
         file_digest = hashlib.sha256()
@@ -2241,7 +2240,7 @@ def _source_content_digest(repository_root: Path, source_scope_paths: list[str])
                 before = os.fstat(stream.fileno())
                 if not stat.S_ISREG(before.st_mode):
                     raise ContractError(
-                        f"Путь закреплённой области не является обычным файлом: {relative_path}",
+                        f"Pinned-scope path is not a regular file: {relative_path}",
                         code="source_scope_changed",
                     )
                 while chunk := stream.read(SOURCE_READ_CHUNK_BYTES):
@@ -2249,14 +2248,14 @@ def _source_content_digest(repository_root: Path, source_scope_paths: list[str])
                 after = os.fstat(stream.fileno())
         except OSError as error:
             raise ContractError(
-                f"Исходный файл закреплённой области не читается: {relative_path}",
+                f"Pinned-scope source file is not readable: {relative_path}",
                 code="source_scope_changed",
             ) from error
         identity_before = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
         identity_after = (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
         if identity_before != identity_after:
             raise ContractError(
-                f"Исходный файл изменился во время вычисления контрольной суммы: {relative_path}",
+                f"Source file changed while its checksum was computed: {relative_path}",
                 code="source_changed_during_scan",
             )
         path_bytes = relative_path.encode("utf-8")
@@ -2269,10 +2268,10 @@ def _source_content_digest(repository_root: Path, source_scope_paths: list[str])
 def _source_metadata(repository_root: Path, source_scope_paths: set[str] | list[str]) -> dict[str, Any]:
     root = repository_root.resolve()
     if not root.is_dir():
-        raise ContractError(f"Корень анализируемого репозитория отсутствует: {root}")
+        raise ContractError(f"The analyzed repository root does not exist: {root}")
     actual_root = Path(_run_process(["git", "-C", str(root), "rev-parse", "--show-toplevel"])).resolve()
     if actual_root != root:
-        raise ContractError("--repository-root должен указывать на корень анализируемого Git-репозитория")
+        raise ContractError("--repository-root must point to the analyzed Git repository root")
     revision = _require_git_revision(
         _run_process(["git", "-C", str(root), "rev-parse", "HEAD"]),
         "source_revision",
@@ -2291,13 +2290,13 @@ def _source_metadata(repository_root: Path, source_scope_paths: set[str] | list[
             break
         entries.append(entry)
         byte_count += entry_bytes
-    normalized_scope_paths = sorted({_require_path(path, "путь закреплённой области") for path in source_scope_paths})
+    normalized_scope_paths = sorted({_require_path(path, "pinned-scope path") for path in source_scope_paths})
     if len(normalized_scope_paths) != len(source_scope_paths):
-        raise ContractError("Закреплённая область содержит повторяющиеся пути")
+        raise ContractError("The pinned scope contains duplicate paths")
     if len(normalized_scope_paths) > MAX_SOURCE_SCOPE_PATHS:
-        raise ContractError("Закреплённая область превышает лимит путей")
+        raise ContractError("The pinned scope exceeds the path limit")
     if sum(len(path.encode("utf-8")) for path in normalized_scope_paths) > MAX_SOURCE_SCOPE_PATH_BYTES:
-        raise ContractError("Закреплённая область превышает лимит байтов путей")
+        raise ContractError("The pinned scope exceeds the path-byte limit")
     return {
         "source_revision": revision,
         "source_dirty": bool(raw_status),
@@ -2312,10 +2311,10 @@ def _source_metadata(repository_root: Path, source_scope_paths: set[str] | list[
 def _secure_local_artifacts(local_root: Path) -> None:
     local_root.mkdir(parents=True, exist_ok=True)
     if local_root.is_symlink():
-        raise ContractError(".slopo/local не должен быть символической ссылкой")
+        raise ContractError(".slopo/local must not be a symbolic link")
     for path in [local_root, *local_root.rglob("*")]:
         if path.is_symlink():
-            raise ContractError(f"Локальный файл Slopo не должен быть символической ссылкой: {path}")
+            raise ContractError(f"Local Slopo file must not be a symbolic link: {path}")
         if path.is_dir():
             path.chmod(0o700)
         elif path.is_file():
@@ -2329,7 +2328,7 @@ def _check_slopo(
 ) -> tuple[str, str, Path]:
     slopo = toolchain.get("slopo")
     if not isinstance(slopo, dict):
-        raise ContractError("toolchain.slopo должен быть JSON-объектом")
+        raise ContractError("toolchain.slopo must be a JSON object")
     source_env = _require_string(slopo.get("source_env"), "toolchain.slopo.source_env")
     repository_root = toolchain_path.resolve().parent.parent
     configured_source = source_override or (
@@ -2344,27 +2343,27 @@ def _check_slopo(
     source = configured_source.expanduser().resolve()
     if not source.is_dir():
         raise ContractError(
-            f"Закреплённая рабочая копия Slopo отсутствует: {source}. Укажите в SLOPO_SOURCE заранее подготовленную "
-            "рабочую копию; проверка не скачивает пакеты",
+            f"The pinned Slopo checkout does not exist: {source}. Set SLOPO_SOURCE to a prepared "
+            "checkout; preflight does not download packages",
             code="missing_slopo_source",
         )
     expected_revision = _require_git_revision(slopo.get("git_revision"), "toolchain.slopo.git_revision")
     actual_revision = _run_process(["git", "-C", str(source), "rev-parse", "HEAD"])
     if actual_revision != expected_revision:
-        raise ContractError("Коммит рабочей копии Slopo отличается от закреплённого", code="slopo_revision_mismatch")
+        raise ContractError("Slopo checkout commit differs from the pinned revision", code="slopo_revision_mismatch")
     expected_origin = _require_string(slopo.get("git_origin"), "toolchain.slopo.git_origin")
     actual_origin = _run_process(["git", "-C", str(source), "remote", "get-url", "origin"])
     if actual_origin != expected_origin:
-        raise ContractError("Origin рабочей копии Slopo отличается от закреплённого", code="slopo_origin_mismatch")
+        raise ContractError("Slopo checkout origin differs from the pinned origin", code="slopo_origin_mismatch")
     if _run_process(["git", "-C", str(source), "status", "--porcelain"]):
-        raise ContractError("Рабочая копия Slopo содержит незакоммиченные изменения", code="slopo_source_dirty")
+        raise ContractError("Slopo checkout contains uncommitted changes", code="slopo_source_dirty")
     version_output = _run_process(
         ["uv", "run", "--offline", "--locked", "--project", str(source), "slopo", "--version"]
     )
     expected_version = _require_string(slopo.get("version"), "toolchain.slopo.version")
     first_line = version_output.splitlines()[0] if version_output else ""
     if first_line != f"Slopo {expected_version}":
-        raise ContractError("Версия запускаемого Slopo отличается от закреплённой", code="slopo_version_mismatch")
+        raise ContractError("Running Slopo version differs from the pinned version", code="slopo_version_mismatch")
     return expected_version, actual_revision, source
 
 
@@ -2397,9 +2396,9 @@ def _load_yaml_config(path: Path, label: str) -> dict[str, Any]:
     try:
         value = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as error:
-        raise ContractError(f"{label} не читается как YAML: {path}: {error}") from error
+        raise ContractError(f"{label} is not readable as YAML: {path}: {error}") from error
     if not isinstance(value, dict):
-        raise ContractError(f"{label} должен быть YAML-объектом: {path}")
+        raise ContractError(f"{label} must be a YAML object: {path}")
     return value
 
 
@@ -2409,7 +2408,7 @@ def _resolved_repository_path(repository_root: Path, raw_value: Any, label: str)
     try:
         resolved.relative_to(repository_root)
     except ValueError as error:
-        raise ContractError(f"{label} выходит за границы репозитория") from error
+        raise ContractError(f"{label} is outside the repository") from error
     return resolved
 
 
@@ -2432,7 +2431,7 @@ def _profile_artifacts(
     )
     for key in shared_keys:
         if main.get(key) != loose.get(key):
-            raise ContractError(f"Профили Slopo main и loose расходятся по общему полю: {key}")
+            raise ContractError(f"The main and loose Slopo profiles differ on shared field: {key}")
     source_dir = _resolved_repository_path(repository_root, main.get("source_dir"), "source_dir")
     database = _resolved_repository_path(repository_root, main.get("db_file"), "db_file")
     ignore_file = _resolved_repository_path(repository_root, main.get("ignore_file"), "ignore_file")
@@ -2443,9 +2442,9 @@ def _profile_artifacts(
         try:
             path.relative_to(local_root)
         except ValueError as error:
-            raise ContractError(f"{label} должен находиться внутри .slopo/local/") from error
+            raise ContractError(f"{label} must be located inside .slopo/local/") from error
     if not source_dir.is_dir():
-        raise ContractError(f"Slopo source_dir отсутствует: {source_dir}")
+        raise ContractError(f"Slopo source_dir does not exist: {source_dir}")
     if ignore_file.is_file():
         active_hashes = [
             line.split("#", 1)[0].strip()
@@ -2454,8 +2453,8 @@ def _profile_artifacts(
         ]
         if active_hashes:
             raise ContractError(
-                "Штатный список исключений Slopo должен оставаться пустым: реестр принятых сходств обязан видеть все "
-                "кластеры",
+                "The native Slopo ignore list must remain empty so the accepted-similarity registry sees every "
+                "cluster",
                 code="native_ignore_not_empty",
             )
     return {
@@ -2507,12 +2506,12 @@ print(json.dumps(paths, separators=(",", ":")))
     try:
         raw_paths = json.loads(output)
     except json.JSONDecodeError as error:
-        raise ContractError("Закреплённый сканер Slopo вернул некорректный список файлов") from error
+        raise ContractError("The pinned Slopo scanner returned an invalid file list") from error
     if not isinstance(raw_paths, list):
-        raise ContractError("Закреплённый сканер Slopo должен вернуть массив файлов")
-    paths = {_require_path(path, "путь сканера Slopo") for path in raw_paths}
+        raise ContractError("The pinned Slopo scanner must return an array of files")
+    paths = {_require_path(path, "Slopo scanner path") for path in raw_paths}
     if len(paths) != len(raw_paths):
-        raise ContractError("Закреплённый сканер Slopo вернул повторяющиеся пути")
+        raise ContractError("The pinned Slopo scanner returned duplicate paths")
     return paths
 
 
@@ -2534,9 +2533,9 @@ def _pinned_repository_scope_paths(
 
 def _pinned_update_scope_paths(repository_root: Path) -> tuple[set[str], str]:
     canonical_inputs = _canonical_ratchet_inputs(repository_root)
-    toolchain_path = canonical_inputs["закреплённое описание инструментов"]
-    main_config = canonical_inputs["закреплённый основной профиль"]
-    loose_config = canonical_inputs["закреплённый мягкий профиль"]
+    toolchain_path = canonical_inputs["pinned toolchain descriptor"]
+    main_config = canonical_inputs["pinned main profile"]
+    loose_config = canonical_inputs["pinned loose profile"]
     toolchain, profile_fingerprint = _validated_toolchain(toolchain_path, main_config, loose_config)
     _slopo_version, _slopo_revision, slopo_source = _check_slopo(toolchain, toolchain_path, None)
     artifacts = _profile_artifacts(repository_root, main_config, loose_config)
@@ -2561,7 +2560,7 @@ def _force_full_reparse(database: Path) -> None:
             connection.execute("UPDATE files SET mtime = ?", (INDEX_MTIME_SENTINEL,))
     except sqlite3.Error as error:
         raise ContractError(
-            f"Не удалось подготовить базу Slopo к полному повторному разбору: {database}",
+            f"Could not prepare the Slopo database for a complete reparse: {database}",
             code="slopo_index_invalid",
         ) from error
 
@@ -2570,7 +2569,7 @@ def _remove_locked_local_file(path: Path) -> None:
     active_lock = _ACTIVE_LOCAL_LOCK.get()
     if active_lock is None or not _is_locked_local_path(path, active_lock):
         raise ContractError(
-            "Локальный кэш Slopo можно заменять только под общей блокировкой",
+            "The local Slopo cache may be replaced only while holding the shared lock",
             code="unsafe_lock_path",
         )
     _assert_active_local_root()
@@ -2580,7 +2579,7 @@ def _remove_locked_local_file(path: Path) -> None:
         return
     if not stat.S_ISREG(current.st_mode) or current.st_nlink != 1:
         raise ContractError(
-            "Локальный кэш Slopo должен состоять из отдельных обычных файлов",
+            "The local Slopo cache must consist of separate regular files",
             code="unsafe_output_path",
         )
     os.unlink(path.name, dir_fd=active_lock.directory_fd)
@@ -2591,7 +2590,7 @@ def _read_index_cache_marker(path: Path) -> dict[str, Any] | None:
     active_lock = _ACTIVE_LOCAL_LOCK.get()
     if active_lock is None or not _is_locked_local_path(path, active_lock):
         raise ContractError(
-            "Маркер кэша Slopo можно читать только под общей блокировкой",
+            "The Slopo cache marker may be read only while holding the shared lock",
             code="unsafe_lock_path",
         )
     try:
@@ -2604,14 +2603,14 @@ def _read_index_cache_marker(path: Path) -> dict[str, Any] | None:
         return None
     except OSError as error:
         raise ContractError(
-            "Маркер кэша Slopo нельзя безопасно открыть",
+            "The Slopo cache marker cannot be opened safely",
             code="unsafe_output_path",
         ) from error
     try:
         opened = os.fstat(descriptor)
         if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1 or opened.st_size > MAX_OUTPUT_BYTES:
             raise ContractError(
-                "Маркер кэша Slopo должен быть отдельным ограниченным файлом",
+                "The Slopo cache marker must be a separate bounded file",
                 code="unsafe_output_path",
             )
         with os.fdopen(descriptor, "rb") as stream:
@@ -2638,20 +2637,20 @@ def _prepare_index_cache(
         "schema_version": SCHEMA_VERSION,
         "profile_fingerprint": _require_sha256(
             profile_fingerprint,
-            "profile_fingerprint кэша Slopo",
+            "Slopo cache profile_fingerprint",
             prefixed=True,
         ),
         "slopo_revision": _require_git_revision(
             slopo_revision,
-            "slopo_revision кэша Slopo",
+            "Slopo cache slopo_revision",
         ),
     }
     cached = _read_index_cache_marker(marker)
     if cached == expected and database.is_file() and not database.is_symlink():
         return
 
-    # Новая версия парсера или профиля может изменить набор CodeUnit при тех же mtime и body_hash.
-    # Холодная замена DB исключает смешивание результатов двух контрактов индексации.
+    # A parser or profile change may alter the CodeUnit set while mtime and body_hash stay unchanged.
+    # Replacing the database cold prevents results from two indexing contracts from being mixed.
     for suffix in ("", "-wal", "-shm", "-journal"):
         _remove_locked_local_file(database.with_name(f"{database.name}{suffix}"))
     _remove_locked_local_file(marker)
@@ -2667,12 +2666,12 @@ def _write_index_cache_marker(
         "schema_version": SCHEMA_VERSION,
         "profile_fingerprint": _require_sha256(
             profile_fingerprint,
-            "profile_fingerprint кэша Slopo",
+            "Slopo cache profile_fingerprint",
             prefixed=True,
         ),
         "slopo_revision": _require_git_revision(
             slopo_revision,
-            "slopo_revision кэша Slopo",
+            "Slopo cache slopo_revision",
         ),
     }
     _write_atomic(
@@ -2689,21 +2688,20 @@ def _verify_index_completeness(
 ) -> None:
     if "Skipping " in index_output:
         raise ContractError(
-            "Закреплённый синтаксический анализатор Slopo пропустил исходный файл; подробности доступны только в "
-            "локальном журнале",
+            "The pinned Slopo parser skipped a source file; details are available only in the local log",
             code="slopo_parser_skipped",
         )
     summary = INDEX_SUMMARY_PATTERN.search(index_output)
     if summary is None:
         raise ContractError(
-            "Команда index Slopo не подтвердила завершённый результат",
+            "Slopo index did not confirm a completed result",
             code="slopo_index_incomplete",
         )
     indexed_files = int(summary.group("files"))
     unchanged_files = int(summary.group("unchanged"))
     if unchanged_files != 0 or indexed_files != len(expected_paths):
         raise ContractError(
-            "Команда index Slopo не выполнила полный повторный разбор области анализа",
+            "Slopo index did not perform a complete reparse of the analysis scope",
             code="slopo_index_incomplete",
         )
     try:
@@ -2711,13 +2709,13 @@ def _verify_index_completeness(
             rows = connection.execute("SELECT path, mtime FROM files ORDER BY path").fetchall()
     except sqlite3.Error as error:
         raise ContractError(
-            f"База Slopo не содержит проверяемый индекс файлов: {database}",
+            f"The Slopo database does not contain a verifiable file index: {database}",
             code="slopo_index_invalid",
         ) from error
     indexed_mtimes = {_require_path(path, "Slopo DB file path"): mtime for path, mtime in rows}
     if len(indexed_mtimes) != len(rows):
         raise ContractError(
-            "Индекс Slopo содержит повторяющиеся пути файлов",
+            "The Slopo index contains duplicate file paths",
             code="slopo_index_invalid",
         )
     indexed_paths = set(indexed_mtimes)
@@ -2725,18 +2723,18 @@ def _verify_index_completeness(
     extra = indexed_paths - expected_paths
     if missing and not extra:
         raise ContractError(
-            f"Индекс Slopo не содержит все файлы области анализа: missing_count={len(missing)}",
+            f"The Slopo index does not contain every analysis-scope file: missing_count={len(missing)}",
             code="slopo_index_incomplete",
         )
     if missing or extra:
         raise ContractError(
-            f"Индекс Slopo расходится с областью анализа: missing_count={len(missing)}, extra_count={len(extra)}",
+            f"The Slopo index differs from the analysis scope: missing_count={len(missing)}, extra_count={len(extra)}",
             code="slopo_index_scope_mismatch",
         )
     stale_count = sum(indexed_mtimes[path] != (source_directory / path).stat().st_mtime for path in expected_paths)
     if stale_count:
         raise ContractError(
-            f"Индекс Slopo содержит устаревшие записи: stale_count={stale_count}",
+            f"The Slopo index contains stale entries: stale_count={stale_count}",
             code="slopo_index_stale",
         )
 
@@ -2757,20 +2755,20 @@ def _finalize_analyze_report(report_directory: Path, command_output: str) -> Non
     empty_outcome_count = sum(command_output.count(outcome) for outcome in EMPTY_ANALYZE_OUTCOMES)
     if report_outcome_count + empty_outcome_count != 1:
         raise ContractError(
-            "Команда analyze Slopo вернула неоднозначный или незавершённый исход",
+            "Slopo analyze returned an ambiguous or incomplete outcome",
             code="slopo_analyze_incomplete",
         )
     if report_outcome_count == 1:
         if not index_path.is_file() or not cluster_paths or any(not path.is_file() for path in cluster_paths):
             raise ContractError(
-                "Команда analyze Slopo сообщила об отчёте, но не завершила его запись",
+                "Slopo analyze reported output but did not finish writing it",
                 code="slopo_analyze_incomplete",
             )
         try:
             index_text = index_path.read_text(encoding="utf-8")
         except OSError as error:
             raise ContractError(
-                "Индекс отчёта Slopo недоступен для проверки",
+                "The Slopo report index is unavailable for validation",
                 code="slopo_analyze_incomplete",
             ) from error
         referenced_names = REPORT_INDEX_CLUSTER_PATTERN.findall(index_text)
@@ -2781,17 +2779,18 @@ def _finalize_analyze_report(report_directory: Path, command_output: str) -> Non
             or set(referenced_names) != actual_names
         ):
             raise ContractError(
-                "Индекс отчёта Slopo расходится с набором файлов кластеров",
+                "The Slopo report index differs from the cluster-file set",
                 code="slopo_analyze_incomplete",
             )
         return
     if empty_outcome_count == 1:
         if index_path.exists() or cluster_paths:
             raise ContractError(
-                "Пустой результат analyze Slopo содержит несогласованные файлы отчёта",
+                "An empty Slopo analyze result contains inconsistent report files",
                 code="slopo_analyze_incomplete",
             )
-        # Пустой индекс создаётся лишь после явного штатного исхода Slopo и не маскирует незавершённый analyze.
+        # An empty index is created only after an explicit successful Slopo outcome, so it cannot mask an
+        # incomplete analyze run.
         index_path.write_text("# Slopo report\n\nNo similar pairs found.\n", encoding="utf-8")
         return
 
@@ -2843,25 +2842,25 @@ def _run_native_slopo(
     _append_private_file(log_path, f"\n[{stage}]\n".encode() + result.output)
     if result.overflow:
         raise ContractError(
-            f"Вывод команды Slopo {stage} превышает закреплённый лимит; подробности ограничены локальным журналом",
+            f"Slopo {stage} output exceeded the pinned limit; details are restricted to the local log",
             code="slopo_output_too_large",
             evidence=evidence,
         )
     if result.timed_out:
         raise ContractError(
-            f"Команда Slopo {stage} превысила закреплённый лимит времени {timeout_seconds} секунд",
+            f"Slopo {stage} exceeded the pinned time limit of {timeout_seconds} seconds",
             code="slopo_execution_timeout",
             evidence=evidence,
         )
     if result.launch_failed:
         raise ContractError(
-            f"Не удалось запустить штатную команду Slopo {stage}",
+            f"Could not launch the native Slopo {stage} command",
             code="slopo_execution_failed",
             evidence=evidence,
         )
     if result.returncode != 0:
         raise ContractError(
-            f"Штатная команда Slopo {stage} завершилась ошибкой; подробности доступны только в локальном журнале",
+            f"The native Slopo {stage} command failed; details are available only in the local log",
             code="slopo_execution_failed",
             evidence=evidence,
         )
@@ -2937,7 +2936,7 @@ def _scan_current(args: argparse.Namespace) -> tuple[dict[str, Any], list[dict[s
         source_directory=artifacts["source_dir"],
         output=args.manifest,
     )
-    # Служебные стадии молчат, чтобы CI получил один ограниченный итоговый JSON.
+    # Internal stages remain silent so CI receives one bounded final JSON document.
     original_stdout = sys.stdout
     try:
         with open(os.devnull, "w", encoding="utf-8") as devnull:
@@ -2949,7 +2948,7 @@ def _scan_current(args: argparse.Namespace) -> tuple[dict[str, Any], list[dict[s
     current = _normalize_document(_load_json(args.manifest, "manifest"), accepted=False, label="manifest")
     if _source_identity(source_before) != _source_identity(current):
         raise ContractError(
-            "Исходное дерево изменилось во время анализа Slopo",
+            "The source tree changed during Slopo analysis",
             code="source_changed_during_scan",
         )
     _write_index_cache_marker(
@@ -2982,7 +2981,7 @@ def _run_gate(args: argparse.Namespace) -> int:
     _toolchain, pinned_profile = _validated_toolchain(args.toolchain, args.main_config, args.loose_config)
     if accepted["profile_fingerprint"] != pinned_profile:
         raise ContractError(
-            "Профиль рабочего реестра не совпадает с закреплённым профилем анализа",
+            "The working registry profile does not match the pinned analysis profile",
             code="stale_profile",
         )
     current, native_commands = _scan_current(args)
@@ -3007,11 +3006,11 @@ def _add_scan_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Версионируемый ограничитель смыслового дублирования Slopo.")
+    parser = argparse.ArgumentParser(description="Versioned Slopo semantic-duplication ratchet.")
     subparsers = parser.add_subparsers(dest="command", required=True)
     check_parser = subparsers.add_parser(
         "check",
-        help="Сравнить текущий файл manifest с принятым реестром без изменения базовой линии.",
+        help="Compare the current manifest with the accepted registry without changing the baseline.",
     )
     check_parser.add_argument("--manifest", type=Path, required=True)
     check_parser.add_argument("--registry", type=Path, required=True)
@@ -3019,7 +3018,7 @@ def _parser() -> argparse.ArgumentParser:
     check_parser.set_defaults(handler=_run_check)
     update_parser = subparsers.add_parser(
         "update-baseline",
-        help="Явно заменить реестр полностью классифицированным черновиком для текущего файла manifest.",
+        help="Explicitly replace the registry with a fully classified proposal for the current manifest.",
     )
     update_parser.add_argument("--manifest", type=Path, required=True)
     update_parser.add_argument("--proposal", type=Path, required=True)
@@ -3029,7 +3028,7 @@ def _parser() -> argparse.ArgumentParser:
     update_parser.set_defaults(handler=_run_update_baseline)
     proposal_parser = subparsers.add_parser(
         "propose-baseline",
-        help="Подготовить отдельный черновик; новые и изменённые кластеры останутся unclassified.",
+        help="Prepare a separate proposal; new and changed clusters remain unclassified.",
     )
     proposal_parser.add_argument("--repository-root", type=Path, required=True)
     proposal_parser.add_argument("--manifest", type=Path, required=True)
@@ -3039,7 +3038,7 @@ def _parser() -> argparse.ArgumentParser:
     proposal_parser.set_defaults(handler=_run_propose_baseline)
     collect_parser = subparsers.add_parser(
         "collect-manifest",
-        help="Собрать стабильные отпечатки из базы Slopo и отчётов Markdown.",
+        help="Collect stable fingerprints from the Slopo database and Markdown reports.",
     )
     collect_parser.add_argument("--db", type=Path, required=True)
     collect_parser.add_argument("--main-report", type=Path, required=True)
@@ -3051,7 +3050,7 @@ def _parser() -> argparse.ArgumentParser:
     collect_parser.set_defaults(handler=_run_collect_manifest)
     preflight_parser = subparsers.add_parser(
         "preflight",
-        help="Проверить закреплённый профиль, локальную модель и запуск Slopo без доступа к сети.",
+        help="Verify the pinned profile, local model, and Slopo execution without network access.",
     )
     preflight_parser.add_argument("--toolchain", type=Path, required=True)
     preflight_parser.add_argument("--main-config", type=Path, required=True)
@@ -3061,13 +3060,13 @@ def _parser() -> argparse.ArgumentParser:
     preflight_parser.set_defaults(handler=_run_preflight)
     snapshot_parser = subparsers.add_parser(
         "snapshot",
-        help="Снять текущий анализ Slopo без чтения или изменения реестра принятых сходств.",
+        help="Capture the current Slopo analysis without reading or changing the accepted-similarity registry.",
     )
     _add_scan_arguments(snapshot_parser)
     snapshot_parser.set_defaults(handler=_run_snapshot)
     gate_parser = subparsers.add_parser(
         "gate",
-        help="Выполнить закреплённый анализ Slopo и сравнить результат с версионируемым реестром без его изменения.",
+        help="Run the pinned Slopo analysis and compare it with the versioned registry without changing it.",
     )
     _add_scan_arguments(gate_parser)
     gate_parser.add_argument("--registry", type=Path, required=True)
