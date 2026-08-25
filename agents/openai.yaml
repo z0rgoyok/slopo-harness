@@ -1,0 +1,4 @@
+interface:
+  display_name: "Slopo Harness"
+  short_description: "Installs a verifiable Slopo ratchet"
+  default_prompt: "Use $slopo-harness to install an iterative Slopo ratchet in this repository."
