@@ -2,20 +2,26 @@
 
 Hash: `fixturehash1`
 
----
+### ______ 1 ______
 
 - `core/a.py` lines 10-11
 
 ```python
-def render():
-    return 1
+render
 ```
 
----
+```python
+return 1
+```
+
+### ______ 2 ______
 
 - `core/b.py` lines 20-21
 
 ```python
-def build():
-    return 2
+build
+```
+
+```python
+return 2
 ```

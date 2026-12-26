@@ -4,9 +4,14 @@
 
 Read this after the first snapshot, whenever the gate is blocked, and before updating `<profile>.accepted.json`.
 
+## Two-stage analysis model
+
+1. **Stage 1 (Automated candidate discovery):** Slopo 0.9.1 runs local `Jina Code 0.5B (256)` embeddings (main + loose thresholds) with exact `body_hash`, AST/block extraction, and codebase-distance reranking over a persistent incremental SQLite cache. Use `tools/slopo_harness.sh review [base]` for fast inner-loop checks on Git diffs, and `snapshot` / `gate` for full-scope verification.
+2. **Stage 2 (Explicit architectural verification):** A developer or LLM agent inspects every candidate in full source context to distinguish real SSOT violations from intentional or low-signal similarity. **Never auto-accept by score** and never bulk-classify candidates without reading their code.
+
 ## Finite review loop
 
-1. Capture the current state:
+1. Capture the current state (incremental — unchanged files and cached `body_hash` embeddings are reused automatically):
 
    ```shell
    tools/slopo_harness.sh snapshot
@@ -20,7 +25,7 @@ Read this after the first snapshot, whenever the gate is blocked, and before upd
 
    To regenerate an existing proposal after a deliberate source change, use `tools/slopo_harness.sh propose --replace`. First preserve any manual decisions that are still needed.
 
-3. For every `review_candidates[]` entry marked `unclassified`, open the complete functions and their call sites. Identify the possible shared knowledge, data owner, consumers, future reasons to change, transaction and trust boundaries, error policy, and resulting dependency direction.
+3. For every `review_candidates[]` entry marked `unclassified`, open the complete functions and their call sites (or inspect `.slopo/local/<profile>-report/` and `.slopo/local/<profile>-report-loose/`). Identify the possible shared knowledge, data owner, consumers, future reasons to change, transaction and trust boundaries, error policy, and resulting dependency direction.
 
 4. Choose one classification:
 
@@ -52,11 +57,12 @@ The loop is complete when the gate returns `status=green`, contract tests pass, 
 
 ## Blocking results
 
-- `new_cluster` or `new_occurrence` — a new composition requires manual review;
+- `new_cluster` or `new_occurrence` — a new composition requires an explicit classification;
 - `stale_baseline` — a previous cluster disappeared or changed and requires an explicit update;
 - `stale_profile` — the measurement system changed and requires a complete new baseline;
 - `source_changed_during_scan` or `source_scope_changed` — analysis and review refer to different source states;
-- `slopo_index_incomplete`, `slopo_parser_skipped`, or `slopo_analyze_incomplete` — Slopo output cannot serve as evidence;
+- `slopo_index_incomplete`, `slopo_parser_skipped`, `slopo_analyze_incomplete`, or `slopo_review_incomplete` — Slopo output cannot serve as evidence;
+- `embedding_params_forbidden` — profile YAML attempted to set `embedding_params` (blocked to prevent overriding local Ollama endpoint);
 - `ratchet_busy` — another process owns this profile's local artifacts.
 
 A complete report may contain private source code. Do not publish it. External results should contain metadata, paths, symbols, and decisions without large source excerpts.

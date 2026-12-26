@@ -17,8 +17,8 @@ from typing import Any
 
 PROFILE_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]*")
 EXTENSION_PATTERN = re.compile(r"\.[A-Za-z0-9]+")
-DEFAULT_MODEL = "ollama/unclemusclez/jina-embeddings-v2-base-code"
-DEFAULT_DIMENSIONS = 768
+DEFAULT_MODEL = "ollama/hf.co/jinaai/jina-code-embeddings-0.5b-GGUF:Q8_0"
+DEFAULT_DIMENSIONS = 256
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 
 
@@ -66,9 +66,12 @@ def _profile_yaml(
     extensions: list[str],
     model: str,
     dimensions: int,
-    similarity: float,
-    rerank: float,
+    analyze_similarity: float,
+    analyze_rerank: float,
+    review_similarity: float,
+    review_rerank: float,
     body_node_count: int,
+    block_node_count: int,
     loose: bool,
 ) -> bytes:
     report_suffix = "-report-loose" if loose else "-report"
@@ -81,7 +84,7 @@ def _profile_yaml(
     lines.extend(f"  - {_quoted(pattern)}" for pattern in excludes)
     if not excludes:
         lines[-1] = "source_dir_exclude: []"
-    lines.extend(["", "source_extensions:"])
+    lines.extend(["", "include_file_extensions:"])
     lines.extend(f"  - {_quoted(extension)}" for extension in extensions)
     lines.extend(
         [
@@ -89,13 +92,17 @@ def _profile_yaml(
             f"db_file: {_quoted(f'.slopo/local/{profile}.db')}",
             f"report_dir: {_quoted(f'.slopo/local/{profile}{report_suffix}')}",
             f"ignore_file: {_quoted(f'.slopo/{profile}.ignore.txt')}",
+            f"agent_log_file: {_quoted(f'.slopo/local/{profile}-agent.log')}",
             "",
             f"embedding_model: {_quoted(model)}",
             f"embedding_dimensions: {dimensions}",
             "",
-            f"similarity_threshold: {similarity}",
-            f"rerank_threshold: {rerank}",
+            f"analyze_similarity_threshold: {analyze_similarity}",
+            f"analyze_rerank_threshold: {analyze_rerank}",
+            f"review_similarity_threshold: {review_similarity}",
+            f"review_rerank_threshold: {review_rerank}",
             f"body_node_count_threshold: {body_node_count}",
+            f"block_node_count_threshold: {block_node_count}",
             "",
         ]
     )
@@ -175,6 +182,11 @@ case "${{1:-}}" in
   gate)
     exec "${{RUNNER[@]}}" gate --toolchain "$TOOLCHAIN" --main-config "$MAIN" --loose-config "$LOOSE" --registry "$REGISTRY" --manifest "$MANIFEST" --evidence "$EVIDENCE"
     ;;
+  review)
+    shift
+    BASE="${{1:-HEAD}}"
+    exec "${{RUNNER[@]}}" review --toolchain "$TOOLCHAIN" --main-config "$MAIN" --loose-config "$LOOSE" --base "$BASE"
+    ;;
   propose)
     shift
     exec "${{RUNNER[@]}}" propose-baseline --repository-root "$ROOT" --manifest "$MANIFEST" --registry "$REGISTRY" --output "$PROPOSAL" "$@"
@@ -188,7 +200,7 @@ case "${{1:-}}" in
     exec uv run --offline --locked --project "$SLOPO_SOURCE" python -m unittest tools.slopo_harness.test_ratchet
     ;;
   *)
-    echo 'usage: tools/slopo_harness.sh preflight|snapshot|gate|propose|update|test' >&2
+    echo 'usage: tools/slopo_harness.sh preflight|snapshot|gate|review [base]|propose|update|test' >&2
     exit 2
     ;;
 esac
@@ -196,7 +208,7 @@ esac
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Install a verifiable Slopo ratchet into a Git repository.")
+    parser = argparse.ArgumentParser(description="Install a verifiable Slopo 0.9.1 ratchet into a Git repository.")
     parser.add_argument("--project-root", type=Path, required=True)
     parser.add_argument("--profile", required=True)
     parser.add_argument("--source", required=True)
@@ -210,7 +222,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--rerank", type=float, default=0.94)
     parser.add_argument("--loose-similarity", type=float, default=0.88)
     parser.add_argument("--loose-rerank", type=float, default=0.92)
+    parser.add_argument("--review-similarity", type=float, default=0.88)
+    parser.add_argument("--review-rerank", type=float, default=0.92)
     parser.add_argument("--body-node-count", type=int, default=8)
+    parser.add_argument("--block-node-count", type=int, default=60)
     parser.add_argument("--replace", action="store_true")
     return parser
 
@@ -232,7 +247,9 @@ def main() -> int:
             pure = PurePosixPath(pattern)
             if pure.is_absolute() or ".." in pure.parts or "\n" in pattern or "\r" in pattern:
                 raise InstallError(f"Invalid Slopo exclusion pattern: {pattern}")
-        slopo_source = args.slopo_source or (Path(os.environ["SLOPO_SOURCE"]) if os.environ.get("SLOPO_SOURCE") else None)
+        slopo_source = args.slopo_source or (
+            Path(os.environ["SLOPO_SOURCE"]) if os.environ.get("SLOPO_SOURCE") else None
+        )
         if slopo_source is None:
             raise InstallError("Pass --slopo-source or set SLOPO_SOURCE to a pinned Slopo checkout")
         slopo_source = slopo_source.expanduser().resolve()
@@ -242,34 +259,42 @@ def main() -> int:
         slopo_origin = _run(["git", "-C", str(slopo_source), "remote", "get-url", "origin"])
         if _run(["git", "-C", str(slopo_source), "status", "--porcelain"]):
             raise InstallError("Slopo checkout contains uncommitted changes")
-        version_output = _run(["uv", "run", "--offline", "--locked", "--project", str(slopo_source), "slopo", "--version"])
+        version_output = _run(
+            ["uv", "run", "--offline", "--locked", "--project", str(slopo_source), "slopo", "--version"]
+        )
         match = re.fullmatch(r"Slopo (\S+)", version_output.splitlines()[0])
         if match is None:
             raise InstallError(f"Could not determine the Slopo version: {version_output}")
         installed_model = _canonical_model(args.model)
         model_digest = _ollama_digest(args.ollama_url, installed_model)
-        main = _profile_yaml(
+        main_yaml = _profile_yaml(
             profile=args.profile,
             source=source,
             excludes=args.exclude,
             extensions=extensions,
             model=args.model,
             dimensions=args.dimensions,
-            similarity=args.similarity,
-            rerank=args.rerank,
+            analyze_similarity=args.similarity,
+            analyze_rerank=args.rerank,
+            review_similarity=args.review_similarity,
+            review_rerank=args.review_rerank,
             body_node_count=args.body_node_count,
+            block_node_count=args.block_node_count,
             loose=False,
         )
-        loose = _profile_yaml(
+        loose_yaml = _profile_yaml(
             profile=args.profile,
             source=source,
             excludes=args.exclude,
             extensions=extensions,
             model=args.model,
             dimensions=args.dimensions,
-            similarity=args.loose_similarity,
-            rerank=args.loose_rerank,
+            analyze_similarity=args.loose_similarity,
+            analyze_rerank=args.loose_rerank,
+            review_similarity=args.review_similarity,
+            review_rerank=args.review_rerank,
             body_node_count=args.body_node_count,
+            block_node_count=args.block_node_count,
             loose=True,
         )
         relative_slopo = os.path.relpath(slopo_source, repository).replace(os.sep, "/")
@@ -290,13 +315,13 @@ def main() -> int:
                 "default_url": args.ollama_url,
             },
             "runtime": {
-                "native_timeouts_seconds": {"show-config": 30, "index": 120, "embed": 900, "analyze": 300},
+                "native_timeouts_seconds": {"index": 120, "embed": 900, "analyze": 300, "review": 120},
                 "scope_probe_timeout_seconds": 30,
                 "native_command_output_max_bytes": 4 * 1024 * 1024,
             },
             "profiles": {
-                "main": {"path": f".slopo/{args.profile}.yaml", "sha256": hashlib.sha256(main).hexdigest()},
-                "loose": {"path": f".slopo/{args.profile}-loose.yaml", "sha256": hashlib.sha256(loose).hexdigest()},
+                "main": {"path": f".slopo/{args.profile}.yaml", "sha256": hashlib.sha256(main_yaml).hexdigest()},
+                "loose": {"path": f".slopo/{args.profile}-loose.yaml", "sha256": hashlib.sha256(loose_yaml).hexdigest()},
             },
             "evidence": {"max_findings": 50, "max_bytes": 256 * 1024},
         }
@@ -324,13 +349,11 @@ def main() -> int:
                     'REPOSITORY_ROOT.parent / "vendor" / "slopo"',
                     'Path(os.environ["SLOPO_SOURCE"])',
                 )
-                test_source = test_source.replace('"src"', _quoted(source))
-                test_source = test_source.replace("src/", f"{source}/")
                 content = test_source.encode()
             _write(destination, content, replace=args.replace)
         slopo_root = repository / ".slopo"
-        _write(slopo_root / f"{args.profile}.yaml", main, replace=args.replace)
-        _write(slopo_root / f"{args.profile}-loose.yaml", loose, replace=args.replace)
+        _write(slopo_root / f"{args.profile}.yaml", main_yaml, replace=args.replace)
+        _write(slopo_root / f"{args.profile}-loose.yaml", loose_yaml, replace=args.replace)
         _write(
             slopo_root / f"{args.profile}-toolchain.json",
             (json.dumps(toolchain, ensure_ascii=False, indent=2) + "\n").encode(),

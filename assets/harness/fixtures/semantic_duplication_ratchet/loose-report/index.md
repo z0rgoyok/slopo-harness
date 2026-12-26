@@ -1,3 +1,3 @@
 # Slopo report
 
-No similar pairs found.
+No similar code found.
